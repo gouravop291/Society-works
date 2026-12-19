@@ -1,0 +1,9 @@
+{
+  "name": "GrowSim 5.0 — Indian Stock Market & AI Business Simulator",
+  "short_name": "GrowSim",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#00D09C",
+  "description": "100% Virtual Indian Stock Market, IPO, UPI Banking, AI Client Chats & Business Tycoon Simulator"
+}
