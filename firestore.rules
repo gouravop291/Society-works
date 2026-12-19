@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isAdmin() { return isSignedIn() && request.auth.token.admin == true; }
+
+    match /marketIndices/{docId} { allow read: if isSignedIn(); allow write: if false; }
+    match /stocks/{symbol} { allow read: if isSignedIn(); allow write: if false; }
+    match /ipos/{ipoId} { allow read: if isSignedIn(); allow write: if false; }
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update: if isOwner(uid) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['walletFrozen','isAdmin','virtualCashBalance']);
+      allow delete: if false;
+    }
+    match /orders/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /holdings/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /ipoApplications/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+
+    // === ALL 42 GROWSIM 2.0 VIRTUAL FINANCIAL ECOSYSTEM COLLECTIONS (Server-Authoritative) ===
+    match /virtualBankAccounts/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualBankStatements/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualUpiProfiles/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualUpiTransactions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualUpiRequests/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualMandates/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /mandateExecutions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualWallets/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /walletLedger/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualBeneficiaries/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualDematAccounts/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /dematHoldings/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /dematTransactions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /paymentReceipts/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /paymentDisputes/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /transactionLimits/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /bankingAuditLogs/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualCards/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /virtualLoans/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /loanRepayments/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /fixedDeposits/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /recurringDeposits/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /mutualFundAccounts/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /mutualFundTransactions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /insurancePolicies/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /insuranceClaims/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /expenseTransactions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /budgets/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /subscriptions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /billPayments/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /taxRecords/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /marketEvents/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /marketNews/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /tradingJournals/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /tradingCompetitions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /userAchievements/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /notifications/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /financialDocuments/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /settlementRecords/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /corporateActions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /financialGoals/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+    match /deviceSessions/{docId} { allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin()); allow write: if false; }
+
+    // === MULTIPLAYER FRIENDS & SHARED JOINT ACCOUNTS ===
+    match /friendRooms/{roomId} { allow read: if isSignedIn(); allow write: if false; }
+    match /sharedAccounts/{clubId} { allow read: if isSignedIn(); allow write: if false; }
+    match /friendTransfers/{txId} { allow read: if isSignedIn(); allow write: if false; }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

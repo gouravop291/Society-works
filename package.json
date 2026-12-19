@@ -1,0 +1,18 @@
+{
+  "name": "stock-market-simulator-india",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "deploy:firebase": "firebase deploy --only firestore:rules,firestore:indexes,functions",
+    "android:sync": "npx cap sync android",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/android": "^6.1.0",
+    "firebase": "^10.13.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.0"
+  }
+}
