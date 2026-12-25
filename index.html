@@ -47,6 +47,95 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="GrowSim 5.0" />
   <link rel="manifest" href="manifest.json" />
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script>
+    window.GROWSIM_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyBFUnf9ganigQDJZFUrfTU3kLT56_ZEASU",
+      authDomain: "d-food-ecdbc.firebaseapp.com",
+      databaseURL: "https://d-food-ecdbc-default-rtdb.firebaseio.com",
+      projectId: "d-food-ecdbc",
+      storageBucket: "d-food-ecdbc.firebasestorage.app",
+      messagingSenderId: "408190342738",
+      appId: "1:408190342738:web:f26324c7e5ea4b7881f18b",
+      measurementId: "G-6G0C48HLQ0"
+    };
+    window.GrowSimFirebase = (function () {
+      let db = null;
+      let ready = false;
+      try {
+        if (typeof firebase !== 'undefined') {
+          if (!firebase.apps.length) firebase.initializeApp(window.GROWSIM_FIREBASE_CONFIG);
+          db = firebase.database();
+          ready = true;
+          try { firebase.auth().signInAnonymously().catch(() => {}); } catch (e) {}
+        }
+      } catch (e) { ready = false; }
+
+      const safeKey = (str) => String(str || 'player').toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'player';
+
+      return {
+        isReady: () => ready && !!db,
+        dbUrl: window.GROWSIM_FIREBASE_CONFIG.databaseURL,
+        projectId: window.GROWSIM_FIREBASE_CONFIG.projectId,
+        async saveCloudState(handle, stateObj) {
+          const key = safeKey(handle);
+          const payload = { handle: String(handle || 'Gaurav_Pro'), updatedAt: Date.now(), stateJson: JSON.stringify(stateObj) };
+          if (ready && db) {
+            await db.ref('growsim_saves/' + key).set(payload);
+            return true;
+          }
+          const res = await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_saves/${encodeURIComponent(key)}.json`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return true;
+        },
+        async loadCloudState(handle) {
+          const key = safeKey(handle);
+          if (ready && db) {
+            const snap = await db.ref('growsim_saves/' + key).once('value');
+            return snap.val();
+          }
+          const res = await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_saves/${encodeURIComponent(key)}.json`);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return await res.json();
+        },
+        async syncMpRoom(roomCode, playerObj) {
+          const rKey = safeKey(roomCode || 'DALAL-2026');
+          const pKey = safeKey(playerObj.name);
+          const rec = { ...playerObj, updatedAt: Date.now() };
+          if (ready && db) {
+            await db.ref(`growsim_mp/${rKey}/players/${pKey}`).set(rec);
+            const [pSnap, cSnap] = await Promise.all([
+              db.ref(`growsim_mp/${rKey}/players`).once('value'),
+              db.ref(`growsim_mp/${rKey}/chat`).limitToLast(15).once('value')
+            ]);
+            return { players: pSnap.val() || {}, chat: cSnap.val() || {} };
+          }
+          await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_mp/${encodeURIComponent(rKey)}/players/${encodeURIComponent(pKey)}.json`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rec)
+          });
+          const res = await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_mp/${encodeURIComponent(rKey)}.json`);
+          const data = res.ok ? (await res.json() || {}) : {};
+          return { players: data.players || {}, chat: data.chat || {} };
+        },
+        async pushMpChat(roomCode, who, msg) {
+          const rKey = safeKey(roomCode || 'DALAL-2026');
+          const item = { who: String(who || 'Player'), msg: String(msg || ''), ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }), createdAt: Date.now() };
+          if (ready && db) {
+            await db.ref(`growsim_mp/${rKey}/chat`).push(item);
+            return true;
+          }
+          await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_mp/${encodeURIComponent(rKey)}/chat.json`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item)
+          });
+          return true;
+        }
+      };
+    })();
+  </script>
 </head>
 <body class="bg-[#F8F9FA] text-[#22252A] dark:bg-ink-950 dark:text-[#ECEEF2] min-h-screen antialiased selection:bg-groww/25">
 
@@ -1971,7 +2060,24 @@
                     <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${ipo.liveStatus === 'Open' ? 'bg-groww-soft text-groww-hover dark:bg-groww/20 dark:text-groww' : ipo.liveStatus === 'Historical' ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' : 'bg-slate-100 dark:bg-ink-800 text-slate-500'}">${ipo.liveStatus}</span>
                   </div>
 
-                  <div class="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-100 dark:border-ink-800 text-xs tabular">
+                  <div class="mt-3 flex flex-wrap items-center gap-1.5 text-[10px] font-bold tabular">
+                    ${(() => {
+                      const seedH = (ipo.id.charCodeAt(0) * 17 + ipo.bandHigh + (state.marketDay || 1) * 3) % 45;
+                      const gmpPct = ipo.type === 'Tech IPO' ? (seedH - 8) : (seedH + 4);
+                      const gmpRs = Math.round(ipo.bandHigh * gmpPct / 100);
+                      const qibX = +(4.2 + ((seedH * 1.9) % 68)).toFixed(1);
+                      const hniX = +(2.5 + ((seedH * 1.3) % 34)).toFixed(1);
+                      const retX = +(1.4 + ((seedH * 0.7) % 14)).toFixed(1);
+                      const peVal = +(18 + (seedH % 38)).toFixed(1);
+                      const roeVal = +(11 + (seedH % 19)).toFixed(1);
+                      return `
+                        <span class="px-2 py-0.5 rounded-md ${gmpPct >= 0 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-500'}">GMP: ${gmpPct >= 0 ? '+' : ''}₹${gmpRs} (${gmpPct >= 0 ? '+' : ''}${gmpPct}%)</span>
+                        <span class="px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">QIB ${qibX}x · HNI ${hniX}x · RII ${retX}x</span>
+                        <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-ink-800 text-slate-600 dark:text-slate-300">RHP P/E ${peVal}x · ROE ${roeVal}%</span>
+                      `;
+                    })()}
+                  </div>
+                  <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-100 dark:border-ink-800 text-xs tabular">
                     <div><span class="text-[11px] text-slate-400 block">Issue Band</span><strong>₹${ipo.bandLow}–₹${ipo.bandHigh}</strong></div>
                     <div><span class="text-[11px] text-slate-400 block">${ipo.listPrice ? 'Listing Price' : 'Lot Size'}</span><strong>${ipo.listPrice ? `₹${ipo.listPrice} <span class="${listGainPct >= 0 ? 'text-groww' : 'text-loss'}">(${listGainPct >= 0 ? '+' : ''}${listGainPct}%)</span>` : `${ipo.lotSize} sh`}</strong></div>
                     <div><span class="text-[11px] text-slate-400 block">${totalReturnPct !== null ? 'Since IPO (Live)' : 'Min Invest'}</span><strong class="${totalReturnPct !== null ? (totalReturnPct >= 0 ? 'text-groww-hover dark:text-groww' : 'text-loss') : ''}">${totalReturnPct !== null ? `${totalReturnPct >= 0 ? '+' : ''}${totalReturnPct}%` : fmtINR(minInv)}</strong></div>
@@ -3415,15 +3521,28 @@ BEHAVIOR RULES:
       state.v4Suite.business = {
         name: 'Indore FinTech & Chai Labs',
         type: 'Wealth Brokerage & FinTech',
-        officeTier: 0, // 0: Home Desk, 1: Indore Vijay Nagar, 2: Mumbai BKC HQ
-        staff: 1,
-        dailyRev: 1800,
-        dailyCost: 600,
-        valuation: 45000,
-        hype: 62,
+        officeTier: 0,
+        staff: 2,
+        depts: { product: 1, sales: 1, ops: 0, finance: 0 },
+        customers: 120,
+        rdLevel: 1,
+        products: ['Core Flagship Product'],
+        b2bContracts: [],
+        dailyRev: 2200,
+        dailyCost: 650,
+        valuation: 60000,
+        hype: 65,
         compliance: 92,
         isPublic: false,
         ipoSymbol: '',
+        ipoStage: 'PRIVATE', // PRIVATE | DRHP_FILED | ROADSHOW | LIVE_IPO | LISTED
+        ipoDraft: { sym: 'INDORELAB', bandLow: 180, bandHigh: 200, lotSize: 25, freshCr: 50, subMult: 0, gmpPct: 0, promoterShares: 200 },
+        aiGrowthOptions: [
+          { title: 'Launch Subscription Pro Tier', desc: 'Convert 30% of customers to recurring plans (+₹1,400/d rev)', cost: 2000, revAdd: 1400, valAdd: 18000, custAdd: 60 },
+          { title: 'Expand to Pune & Ahmedabad', desc: 'Open regional sales pods for 2x B2B leads (+₹2,200/d rev)', cost: 4500, revAdd: 2200, valAdd: 32000, custAdd: 140 },
+          { title: 'AI Automation Upgrade', desc: 'Cut operating costs by 20% and boost R&D quality', cost: 3000, revAdd: 900, valAdd: 22000, custAdd: 40 },
+          { title: 'Acquire Local Competitor', desc: 'Absorb a small rival to instantly jump valuation & users', cost: 8000, revAdd: 3600, valAdd: 65000, custAdd: 260 }
+        ],
         aiScenario: {
           title: 'First Big Investor Pitch!',
           story: 'A local angel investor from Indore wants to invest ₹25,000 in your virtual startup for 15% equity, OR you can bootstrap and spend ₹2,000 on viral reels to double daily customers.',
@@ -3435,11 +3554,31 @@ BEHAVIOR RULES:
         },
         history: []
       };
+    } else {
+      const bz = state.v4Suite.business;
+      if (!bz.depts) bz.depts = { product: 1, sales: Math.max(1, (bz.staff || 1) - 1), ops: 0, finance: 0 };
+      if (!bz.customers) bz.customers = 120;
+      if (!bz.rdLevel) bz.rdLevel = 1;
+      if (!bz.products) bz.products = ['Core Flagship Product'];
+      if (!bz.b2bContracts) bz.b2bContracts = [];
+      if (!bz.ipoStage) bz.ipoStage = bz.isPublic ? 'LISTED' : 'PRIVATE';
+      if (!bz.ipoDraft) bz.ipoDraft = { sym: (bz.name || 'MYBIZ').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 8) || 'MYBIZ', bandLow: 180, bandHigh: 200, lotSize: 25, freshCr: 50, subMult: 0, gmpPct: 0, promoterShares: 200 };
+      if (!bz.aiGrowthOptions || !bz.aiGrowthOptions.length) {
+        bz.aiGrowthOptions = [
+          { title: 'Launch Subscription Pro Tier', desc: 'Convert 30% of customers to recurring plans (+₹1,400/d rev)', cost: 2000, revAdd: 1400, valAdd: 18000, custAdd: 60 },
+          { title: 'Expand to Pune & Ahmedabad', desc: 'Open regional sales pods for 2x B2B leads (+₹2,200/d rev)', cost: 4500, revAdd: 2200, valAdd: 32000, custAdd: 140 },
+          { title: 'AI Automation Upgrade', desc: 'Cut operating costs by 20% and boost R&D quality', cost: 3000, revAdd: 900, valAdd: 22000, custAdd: 40 },
+          { title: 'Acquire Local Competitor', desc: 'Absorb a small rival to instantly jump valuation & users', cost: 8000, revAdd: 3600, valAdd: 65000, custAdd: 260 }
+        ];
+      }
+    }
+    if (state.v4Suite.onlineRoom && !state.v4Suite.onlineRoom.firebaseDbUrl) {
+      state.v4Suite.onlineRoom.firebaseDbUrl = 'https://d-food-ecdbc-default-rtdb.firebaseio.com';
     }
     if (!state.v4Suite.onlineRoom) {
       state.v4Suite.onlineRoom = {
         roomCode: 'GS-IND-2026',
-        firebaseDbUrl: '',
+        firebaseDbUrl: 'https://d-food-ecdbc-default-rtdb.firebaseio.com',
         playerName: 'Gaurav',
         members: [
           { name: 'Gaurav (You)', netWorth: 10000, roi: 0, status: 'Online' },
@@ -3460,6 +3599,107 @@ BEHAVIOR RULES:
     }
     if (!state.v4Suite.lifestyle) {
       state.v4Suite.lifestyle = { owned: [], flexScore: 0 };
+    }
+    if (!state.v4Suite.v11) {
+      state.v4Suite.v11 = {
+        life: {
+          age: 21, health: 92, energy: 88, happiness: 84, stress: 18,
+          jobIdx: 0, salaryMo: 25000, experience: 1, degrees: ['B.Com (Hons)'],
+          maritalStatus: 'Single', lifestyleTier: 'Standard', monthlyBills: 14500,
+          billsDue: false, lastBillDay: 1, cibil: 760,
+          milestones: ['Started Financial Journey with ₹10,000'],
+          lastEvent: 'Welcome to Real-Life Mode! Balance Career, Health, Bills & Wealth.'
+        },
+        mp: {
+          handle: 'Gaurav_Pro', roomCode: 'DALAL-2026', syndicate: 'Indore Bulls Guild',
+          elo: 1240, duelsWon: 0, duelsLost: 0, activeDuel: null,
+          rivals: [
+            { name: 'Aarav_Whale (Mumbai)', netWorth: 4850000, roi: 38.4, trophy: '🏆 2x IPL', online: true },
+            { name: 'Riya_Quant (Bengaluru)', netWorth: 3120000, roi: 52.1, trophy: '🦄 Unicorn', online: true },
+            { name: 'Kabir_BKC (Delhi)', netWorth: 1940000, roi: 24.8, trophy: '📈 F&O Ace', online: true },
+            { name: 'Dev_Indore (Indore)', netWorth: 890000, roi: 19.2, trophy: '🚀 IPO Pro', online: true }
+          ],
+          feed: [
+            { who: 'Aarav_Whale', msg: 'Bought 10% stake in Mumbai Titans (SimIPL)!', ts: 'Just now' },
+            { who: 'Riya_Quant', msg: 'Cleared Series B VC round at ₹240 Cr valuation!', ts: '2m ago' }
+          ],
+          jvPool: 0, jvPartners: 1
+        },
+        deepMarket: {
+          depthSym: 'RELIANCE', pledgedValue: 0, marginUnlocked: 0,
+          fiiNetCr: 1840, diiNetCr: 2310, taxHarvested: 0,
+          circuitAlert: 'All NSE stocks trading within normal ±20% circuit bands.'
+        },
+        conglomerate: {
+          factories: 0, exportCountries: ['India'], forexRevUsd: 0,
+          patents: 0, supplyEfficiency: 78, unionHappiness: 82,
+          monthlyExportProfit: 0
+        },
+        infra: {
+          townships: 0, highwayTenders: 0, metroProjects: 0,
+          muniBonds: 0, publicRep: 65, hospitalsBuilt: 0
+        }
+      };
+    }
+    if (!state.v4Suite.v10) {
+      state.v4Suite.v10 = {
+        ipl: {
+          franchises: [
+            { id: 'mt', name: 'Mumbai Titans', code: 'MT', city: 'Mumbai', stadium: 'Wankhede Sim Arena (33k)', valCr: 1250, ownedPct: 0, debtCr: 0, squadRating: 91, fanbaseM: 42.5, sponsorCr: 95, trophies: 5, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Rohit-Tier Icon Opener', 'Bumrah-Tier Yorker King'] },
+            { id: 'csks', name: 'Chennai Super Kings Sim', code: 'CSKS', city: 'Chennai', stadium: 'Chepauk Fortress (38k)', valCr: 1180, ownedPct: 0, debtCr: 0, squadRating: 90, fanbaseM: 41.0, sponsorCr: 92, trophies: 5, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Thala-Tier Finisher Captain', 'Jadeja-Tier All-Rounder'] },
+            { id: 'rbc', name: 'Royal Bangalore Challengers', code: 'RBC', city: 'Bengaluru', stadium: 'Chinnaswamy Park (40k)', valCr: 1080, ownedPct: 0, debtCr: 0, squadRating: 88, fanbaseM: 39.2, sponsorCr: 88, trophies: 1, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Kohli-Tier Chase Master', '150kph Express Pacer'] },
+            { id: 'kkw', name: 'Kolkata Knight Warriors', code: 'KKW', city: 'Kolkata', stadium: 'Eden Gardens Sim (66k)', valCr: 960, ownedPct: 0, debtCr: 0, squadRating: 88, fanbaseM: 31.5, sponsorCr: 76, trophies: 3, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Mystery Sunil-Tier Spinner', 'Power Hitter All-Rounder'] },
+            { id: 'gls', name: 'Gujarat Lion Strikers', code: 'GLS', city: 'Ahmedabad', stadium: 'Motera Mega Bowl (1.32L)', valCr: 890, ownedPct: 0, debtCr: 0, squadRating: 86, fanbaseM: 25.0, sponsorCr: 72, trophies: 1, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Young Prince Opener', 'Afghan Leg-Spin Wizard'] },
+            { id: 'dch', name: 'Delhi Capital Hawks', code: 'DCH', city: 'New Delhi', stadium: 'Kotla Arena (41k)', valCr: 820, ownedPct: 0, debtCr: 0, squadRating: 85, fanbaseM: 23.0, sponsorCr: 66, trophies: 0, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Fearless WK Captain', 'Left-Arm Wrist Spinner'] },
+            { id: 'hsr', name: 'Hyderabad Sun Risers', code: 'HSR', city: 'Hyderabad', stadium: 'Uppal Bowl (55k)', valCr: 790, ownedPct: 0, debtCr: 0, squadRating: 86, fanbaseM: 24.2, sponsorCr: 65, trophies: 1, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['280+ SR Blaster Opener', 'World Cup Winning Skipper'] },
+            { id: 'rrp', name: 'Rajasthan Royal Panthers', code: 'RRP', city: 'Jaipur', stadium: 'Sawai Arena (30k)', valCr: 740, ownedPct: 0, debtCr: 0, squadRating: 84, fanbaseM: 20.5, sponsorCr: 60, trophies: 1, wins: 0, losses: 0, isPublic: false, ipoSym: '', roster: ['Classy Kerala WK-Batter', 'Swing-King Left-Arm Pacer'] }
+          ],
+          selectedId: 'mt',
+          ownFranchise: {
+            created: false, name: 'Indore Holkar Royals', code: 'IHR', city: 'Indore, MP', stadium: 'Holkar International Arena (45k)',
+            valCr: 850, debtCr: 0, purseCr: 120, squadRating: 78, fanbaseM: 14.5, sponsorCr: 45, stadiumLevel: 1,
+            wins: 0, losses: 0, trophies: 0, isPublic: false, ipoSym: '', roster: ['Indore Local Prodigy', 'MP Ranji Captain'],
+            lastMatchLog: 'Build your expansion franchise & bid in the Mega Player Auction!'
+          },
+          auctionPool: [
+            { id: 'p1', name: 'Aarav Sharma (Marquee Captain)', role: 'Batter', priceCr: 24, ratingBoost: 5, valBoostCr: 85, bought: false },
+            { id: 'p2', name: 'Vikram Bumrah-Sim (Death Pacer)', role: 'Bowler', priceCr: 22, ratingBoost: 5, valBoostCr: 80, bought: false },
+            { id: 'p3', name: 'Rashid Khan-Sim (Mystery Spinner)', role: 'Bowler', priceCr: 19, ratingBoost: 4, valBoostCr: 70, bought: false },
+            { id: 'p4', name: 'Hardik Power-Sim (360 All-Rounder)', role: 'All-Rounder', priceCr: 18, ratingBoost: 4, valBoostCr: 68, bought: false },
+            { id: 'p5', name: 'Rishabh Finisher-Sim (WK-Batter)', role: 'WK-Batter', priceCr: 16, ratingBoost: 3, valBoostCr: 55, bought: false },
+            { id: 'p6', name: 'Surya 360-Sim (Middle-Order Ace)', role: 'Batter', priceCr: 15, ratingBoost: 3, valBoostCr: 52, bought: false }
+          ]
+        },
+        ownLeague: {
+          created: false, name: 'Bharat Premier League', shortCode: 'BPL', teamCount: 8, baseBidCr: 750,
+          franchisesSold: false, franchiseFeesCr: 0, mediaRightsCr: 0, mediaPartner: 'Unassigned',
+          titleSponsorCr: 0, titleSponsor: 'None', seasonsPlayed: 0, valuationCr: 1200,
+          isPublic: false, ipoSym: '', champion: 'Not played yet', orangeCap: '-', purpleCap: '-',
+          table: []
+        },
+        bizRealism: {
+          vcRound: 0, founderEquityPct: 100, evMultiple: 10, ebitdaMargin: 24,
+          cxos: { cfo: false, cto: false, cmo: false },
+          auditedByBig4: false, acquisitions: 0,
+          brlm: 'SimKotak IB', ofsPct: 20, gmpPct: 22,
+          subQib: 0, subHni: 0, subRetail: 0, bookOpen: false,
+          quartersReported: 0, fiiHoldingPct: 0, lastEarningsNote: 'No quarterly earnings reported yet.'
+        }
+      };
+    }
+    if (!state.v4Suite.v9) {
+      state.v4Suite.v9 = {
+        scalpSym: 'RELIANCE', scalpQty: 25, scalpStreak: 0, scalpPnl: 0,
+        privateBank: { sgbGrams: 0, aaaBonds: 0, lasLoan: 0, nreUsd: 0, locker: false },
+        screenerFilter: 'roce',
+        reits: { units: { EMBASSY: 0, MINDSPACE: 0, BROOKFIELD: 0 }, landPlots: 0, commercialDev: false },
+        creator: { subs: 1200, videos: 1, sponsorships: 0, courseRev: 0, esportTeam: false },
+        logistics: { trucks: 0, planes: 0, ships: 0, drones: 0, dailyYield: 0 },
+        greentech: { solarMw: 0, evStations: 0, carbonCredits: 10, esgScore: 72 },
+        sentiment: { fearGreed: 64, pcr: 1.18, aiBrief: 'Market breadth positive; Banking & Defence showing institutional accumulation.' },
+        macro: { gdp: 7.2, cpi: 4.6, repo: 6.25, pmi: 57.4, forexB: 688 },
+        dynasty: { certs: [], charityTotal: 0, collectibles: [], forbesRank: 482, legacyPts: 150 }
+      };
     }
     if (!state.v4Suite.v7) {
       state.v4Suite.v7 = {
@@ -3631,7 +3871,15 @@ BEHAVIOR RULES:
     const v4 = ensureV4();
     const bk = getPrimaryBank();
     const modules = [
-      ['business', '🏢 AI Business Tycoon'],
+      ['reallife', '🌍 Real Life & Career'],
+      ['mp_arena', '⚔️ Multiplayer PvP & Guilds'],
+      ['ipl_franchise', '🏏 Buy / Own IPL Franchise'],
+      ['own_ipl', '🏆 Launch Own IPL League'],
+      ['deep_market', '📉 Order Book & Pledge'],
+      ['conglomerate', '🏭 Global Factories & Export'],
+      ['infra_empire', '🏗️ Infra Tenders & Smart Cities'],
+      ['business', '🏢 AI Business Game'],
+      ['founderipo', '🚀 Launch My IPO & Stock'],
       ['multiplayer', '🌐 Online Co-Op & Sync'],
       ['realestate', '🏠 Real Estate'],
       ['crypto', '🪙 Crypto & Web3'],
@@ -3643,6 +3891,16 @@ BEHAVIOR RULES:
       ['sharktank', '🦈 Shark Tank & Franchises'],
       ['bank2', '💳 Banking 2.0 & SWIFT'],
       ['clans', '🏆 Tournaments & Clans'],
+      ['scalper', '⚡ Pro Scalper'],
+      ['privatebank', '💎 Private Bank'],
+      ['screener', '📊 Valuation Lab'],
+      ['reits', '🏗️ REITs & Land'],
+      ['creator', '🎬 Creator Empire'],
+      ['logistics', '✈️ Aviation & Fleet'],
+      ['greentech', '☀️ Green Energy'],
+      ['aisentiment', '🧠 AI Sentiment'],
+      ['macro', '🏛️ Macro & RBI'],
+      ['dynasty', '👑 Dynasty & Art'],
       ['exchange', '🏛️ Exchange'],
       ['options', '📐 Options Lab'],
       ['commodity', '🌾 Commodities'],
@@ -3657,78 +3915,747 @@ BEHAVIOR RULES:
 
     let body = '';
 
-    // 49. AI BUSINESS TYCOON GAME (POWERED BY GEMINI AI)
-    if (activeV4Module === 'business') {
+
+    // Helper for realistic Crore / Lakh formatting
+    const fmtCr = (cr) => `₹${Number(cr || 0).toLocaleString('en-IN', { maximumFractionDigits: 1 })} Cr`;
+    const CR = 10000000; // 1 Crore = ₹1,00,00,000
+
+
+    // 11A. REAL-LIFE CAREER, HEALTH, BILLS, CIBIL & LIFE MILESTONES ENGINE
+    if (activeV4Module === 'reallife') {
+      const lf = v4.v11.life;
+      const jobs = [
+        { title: 'Campus Finance Intern', sal: 25000, reqExp: 0 },
+        { title: 'Equity Research Analyst', sal: 65000, reqExp: 2 },
+        { title: 'Investment Banking Associate', sal: 165000, reqExp: 5 },
+        { title: 'VP — Institutional Markets', sal: 380000, reqExp: 9 },
+        { title: 'Managing Director & CEO', sal: 1200000, reqExp: 14 }
+      ];
+      const curJob = jobs[Math.min(lf.jobIdx, jobs.length - 1)];
+      const nextJob = jobs[lf.jobIdx + 1] || null;
+      body = `
+        <div class="space-y-4 text-xs">
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-900 text-white border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-emerald-300 font-bold">Real-Life Simulation Engine · Age ${lf.age} · ${lf.maritalStatus} · ${lf.lifestyleTier} Lifestyle</div>
+              <h2 class="text-lg font-extrabold mt-0.5">🌍 Real Life, Career Ladder, Monthly Bills &amp; Personal Milestones</h2>
+              <p class="text-[11px] text-slate-300 mt-0.5">Balance Health, Energy, Stress &amp; Happiness while climbing from Intern to CEO, paying real monthly bills, protecting CIBIL (${lf.cibil}), and living real life!</p>
+            </div>
+            <div class="flex flex-wrap gap-2 text-center">
+              <div class="px-2.5 py-1.5 rounded-xl bg-white/10"><div class="text-[9px] text-emerald-200">❤️ Health</div><div class="font-extrabold">${lf.health}%</div></div>
+              <div class="px-2.5 py-1.5 rounded-xl bg-white/10"><div class="text-[9px] text-amber-200">⚡ Energy</div><div class="font-extrabold">${lf.energy}%</div></div>
+              <div class="px-2.5 py-1.5 rounded-xl bg-white/10"><div class="text-[9px] text-sky-200">😊 Happy</div><div class="font-extrabold">${lf.happiness}%</div></div>
+              <div class="px-2.5 py-1.5 rounded-xl bg-white/10"><div class="text-[9px] text-rose-200">😰 Stress</div><div class="font-extrabold">${lf.stress}%</div></div>
+              <div class="px-2.5 py-1.5 rounded-xl bg-white/10"><div class="text-[9px] text-indigo-200">📊 CIBIL</div><div class="font-extrabold">${lf.cibil}</div></div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Career & Monthly Income -->
+            <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="font-extrabold text-sm">💼 Real-Life Career &amp; Monthly Salary</h3>
+                  <p class="text-[11px] text-slate-500">Role: <strong class="text-groww">${curJob.title}</strong> · Salary: <strong>${fmtINR(lf.salaryMo)}/mo</strong> · Exp: <strong>${lf.experience} yrs</strong></p>
+                </div>
+                <span class="px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-bold text-[10px]">${lf.degrees.join(' · ')}</span>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <button data-v11-life="work_month" class="p-2.5 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold text-left">💵 Work Month &amp; Collect Salary<div class="text-[10px] font-normal opacity-90">+${fmtINR(lf.salaryMo)} · Exp +1 · Energy -20</div></button>
+                <button data-v11-life="promote" class="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-left">📈 Apply for Promotion<div class="text-[10px] font-normal opacity-90">${nextJob ? `Next: ${nextJob.title} (${nextJob.reqExp}y)` : 'Top CEO Rank Reached!'}</div></button>
+                <button data-v11-life="overtime" class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left hover:border-amber-500">🔥 Weekend Consulting Gig<div class="text-[10px] text-slate-500 font-normal">+${fmtINR(Math.round(lf.salaryMo * 0.45))} · Stress +15</div></button>
+                <button data-v11-life="mba" class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left hover:border-indigo-500">🎓 IIM-Sim Executive MBA<div class="text-[10px] text-slate-500 font-normal">₹1.5L fee · Salary +35% forever</div></button>
+              </div>
+              <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 text-[11px] flex items-center justify-between gap-2">
+                <div><strong>Monthly Bills (Rent/EMI/Food/Wi-Fi):</strong> ${fmtINR(lf.monthlyBills)}/mo · Status: <strong class="${lf.billsDue ? 'text-loss' : 'text-groww'}">${lf.billsDue ? 'DUE NOW!' : 'Paid ✅'}</strong></div>
+                <button data-v11-life="pay_bills" class="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-emerald-600 text-white font-bold shrink-0">Pay Bills (+CIBIL)</button>
+              </div>
+            </div>
+
+            <!-- Health, Lifestyle & Life Milestones -->
+            <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <h3 class="font-extrabold text-sm">🏡 Health, Lifestyle, Family &amp; Random Real-Life Events</h3>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <button data-v11-life="gym" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-groww text-left">🏋️ Gym &amp; Yoga<div class="text-[10px] text-slate-500 font-normal">₹1,500 · Health +12 · Stress -12</div></button>
+                <button data-v11-life="vacation" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-sky-500 text-left">✈️ Goa / Dubai Trip<div class="text-[10px] text-slate-500 font-normal">₹25k · Energy 100% · Happy +20</div></button>
+                <button data-v11-life="marry" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-pink-500 text-left">💍 ${lf.maritalStatus === 'Single' ? 'Get Married' : 'Family Anniversary'}<div class="text-[10px] text-slate-500 font-normal">Dual income + Happy +25</div></button>
+                <button data-v11-life="upgrade_life" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-amber-500 text-left">🏠 Upgrade Lifestyle<div class="text-[10px] text-slate-500 font-normal">Tier: ${lf.lifestyleTier} · Happy++</div></button>
+                <button data-v11-life="life_event" class="col-span-2 p-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-left">🎲 Trigger Real-Life Event (Diwali Bonus / Tax Refund / Car Repair / Viral Break)</button>
+              </div>
+              <div class="p-2.5 rounded-xl bg-indigo-500/10 text-[11px]"><strong>Latest Life Update:</strong> ${lf.lastEvent}</div>
+              <div class="text-[10px] text-slate-500 max-h-20 overflow-y-auto space-y-0.5">
+                ${lf.milestones.slice(0, 5).map(m => `<div>• ${m}</div>`).join('')}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    // 11B. MULTIPLAYER LIVE PVP ARENA, P2P MARKETPLACE, JOINT VENTURES & TRADING GUILDS
+    else if (activeV4Module === 'mp_arena') {
+      const mp = v4.v11.mp;
+      const myNet = Math.round(bk.balance + Object.entries(state.holdings || {}).reduce((s, [sym, h]) => {
+        const st = stocks.find(x => x.symbol === sym);
+        return s + (st ? st.price * h.qty : 0);
+      }, 0) + (v4.business ? v4.business.valuation : 0));
+      const board = [
+        { name: `${mp.handle} (YOU)`, netWorth: myNet, roi: +(((myNet - 10000) / 10000) * 100).toFixed(1), trophy: mp.syndicate, online: true, isMe: true },
+        ...mp.rivals
+      ].sort((a, b) => b.netWorth - a.netWorth);
+      body = `
+        <div class="space-y-4 text-xs">
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-violet-950 via-indigo-950 to-slate-900 text-white border border-violet-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-[10px] uppercase tracking-wider text-violet-300 font-bold">Live Multiplayer Room: ${mp.roomCode} · Guild: ${mp.syndicate} · ELO ${mp.elo}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">🔥 Firebase Live: d-food-ecdbc</span>
+              </div>
+              <h2 class="text-lg font-extrabold mt-0.5">⚔️ Multiplayer PvP Trading Arena, Co-Op Syndicates &amp; P2P Floor</h2>
+              <p class="text-[11px] text-slate-300 mt-0.5">Compete on Live Leaderboards, challenge rivals to 1v1 Stock Duels, co-invest in Joint Ventures, send P2P UPI &amp; broadcast live trades in your room!</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="px-3 py-1.5 rounded-xl bg-white/10 text-center"><div class="text-[9px] text-violet-200">PvP Record</div><div class="font-extrabold">${mp.duelsWon}W - ${mp.duelsLost}L</div></div>
+              <div class="px-3 py-1.5 rounded-xl bg-white/10 text-center"><div class="text-[9px] text-emerald-200">JV Syndicate Pool</div><div class="font-extrabold text-emerald-300">${fmtINR(mp.jvPool)}</div></div>
+              <button id="v11-fb-cloud-save" class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-[11px] shadow-sm">☁️ Save to Firebase</button>
+              <button id="v11-fb-cloud-load" class="px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-[11px] shadow-sm">📥 Load from Cloud</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Global & Room Leaderboard -->
+            <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-extrabold text-sm">🏆 Live Multiplayer Net-Worth Leaderboard</h3>
+                <div class="flex gap-1.5">
+                  <input id="v11-mp-handle" value="${mp.handle}" placeholder="Your Handle" class="w-28 px-2 py-1 rounded-lg border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold text-[11px]">
+                  <input id="v11-mp-room" value="${mp.roomCode}" placeholder="Room Code" class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-mono font-bold text-[11px]">
+                  <button id="v11-mp-join" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">Sync Room</button>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse text-[11px]">
+                  <thead><tr class="border-b border-slate-200 dark:border-ink-800 text-slate-400"><th class="py-1.5">#</th><th>Player</th><th>Badge / Guild</th><th class="text-right">Net Worth</th><th class="text-right">ROI</th></tr></thead>
+                  <tbody>
+                    ${board.map((p, idx) => `
+                      <tr class="border-b border-slate-100 dark:border-ink-800/60 ${p.isMe ? 'bg-groww/10 font-bold' : ''}">
+                        <td class="py-1.5 font-extrabold">${idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}</td>
+                        <td class="font-bold"><span class="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1"></span>${p.name}</td>
+                        <td class="text-slate-500">${p.trophy}</td>
+                        <td class="text-right font-mono font-bold">${fmtINR(p.netWorth)}</td>
+                        <td class="text-right font-mono ${p.roi >= 0 ? 'text-groww' : 'text-loss'}">${p.roi >= 0 ? '+' : ''}${p.roi}%</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- 1v1 PvP Trading Duel & Joint Venture Co-Investing -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-ink-800">
+                <button data-v11-mp="duel_5k" class="p-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-left">⚔️ 1v1 Stock Duel (₹5k)<div class="text-[10px] font-normal opacity-90">Win ₹10k + ELO +25</div></button>
+                <button data-v11-mp="duel_1l" class="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-left">🔥 High-Stakes Duel (₹1L)<div class="text-[10px] font-normal opacity-90">Win ₹2L + ELO +60</div></button>
+                <button data-v11-mp="jv_pool" class="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-left">🤝 Co-Invest Syndicate<div class="text-[10px] font-normal opacity-90">Pool ₹50k · Friends match 3x!</div></button>
+              </div>
+              ${mp.jvPool > 0 ? `<button data-v11-mp="jv_payout" class="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">💰 Execute Joint-Venture Exit &amp; Claim Your Syndicate Profit (${fmtINR(Math.round(mp.jvPool * 1.38))})</button>` : ''}
+            </div>
+
+            <!-- Live Room Chat & Trade Tape -->
+            <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 flex flex-col justify-between gap-3">
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h3 class="font-extrabold text-sm">💬 Live Multiplayer Room Chat &amp; Trade Tape</h3>
+                  <button data-v11-mp="invite_link" class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-ink-800 font-bold text-[10px]">🔗 Copy Room Code</button>
+                </div>
+                <div class="space-y-1.5 max-h-56 overflow-y-auto p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950">
+                  ${mp.feed.slice(0, 12).map(m => `
+                    <div class="p-2 rounded-lg bg-white dark:bg-ink-900 border border-slate-100 dark:border-ink-800">
+                      <div class="flex justify-between text-[10px]"><strong class="text-indigo-500">${m.who}</strong><span class="text-slate-400">${m.ts}</span></div>
+                      <div class="text-[11px] mt-0.5">${m.msg}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <input id="v11-mp-msg" placeholder="Chat with room or flex a trade..." class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 text-xs">
+                <button id="v11-mp-send" class="px-4 py-2 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold">Send</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    // 11C. REAL 5-LEVEL ORDER BOOK, CIRCUIT BREAKERS, SHARE PLEDGING & TAX-LOSS HARVESTING
+    else if (activeV4Module === 'deep_market') {
+      const dm = v4.v11.deepMarket;
+      const st = stocks.find(s => s.symbol === dm.depthSym) || stocks[0];
+      const holdVal = Object.entries(state.holdings || {}).reduce((s, [sym, h]) => {
+        const x = stocks.find(k => k.symbol === sym);
+        return s + (x ? x.price * h.qty : 0);
+      }, 0);
+      const bids = [1, 2, 3, 4, 5].map(i => ({ px: +(st.price - i * 0.35).toFixed(2), qty: 120 * i + (state.marketDay * 17 % 200) }));
+      const asks = [1, 2, 3, 4, 5].map(i => ({ px: +(st.price + i * 0.35).toFixed(2), qty: 110 * i + (state.marketDay * 23 % 220) }));
+      const uc = +(st.prevClose * 1.20).toFixed(2);
+      const lc = +(st.prevClose * 0.80).toFixed(2);
+      body = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="font-extrabold text-sm">📉 Real NSE 5-Level Market Depth &amp; Circuit Breakers</h3>
+                <p class="text-[11px] text-slate-500">${st.symbol} LTP: <strong class="text-groww">₹${st.price}</strong> · Upper Circuit: <strong class="text-emerald-500">₹${uc}</strong> · Lower Circuit: <strong class="text-loss">₹${lc}</strong></p>
+              </div>
+              <select id="v11-dm-sym" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold">
+                ${stocks.slice(0, 25).map(x => `<option value="${x.symbol}" ${x.symbol === st.symbol ? 'selected' : ''}>${x.symbol} (₹${x.price})</option>`).join('')}
+              </select>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div class="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
+                <div class="font-bold text-emerald-600 mb-1.5 flex justify-between"><span>BID PRICE</span><span>QTY</span></div>
+                ${bids.map(b => `<div class="flex justify-between font-mono py-0.5"><span>₹${b.px}</span><strong>${b.qty}</strong></div>`).join('')}
+              </div>
+              <div class="p-3 rounded-xl bg-rose-500/5 border border-rose-500/20">
+                <div class="font-bold text-rose-500 mb-1.5 flex justify-between"><span>ASK PRICE</span><span>QTY</span></div>
+                ${asks.map(a => `<div class="flex justify-between font-mono py-0.5"><span>₹${a.px}</span><strong>${a.qty}</strong></div>`).join('')}
+              </div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 flex flex-wrap justify-between gap-2 text-[11px]">
+              <span>FII Daily Net: <strong class="${dm.fiiNetCr >= 0 ? 'text-groww' : 'text-loss'}">${dm.fiiNetCr >= 0 ? '+' : ''}₹${dm.fiiNetCr} Cr</strong></span>
+              <span>DII Daily Net: <strong class="text-groww">+₹${dm.diiNetCr} Cr</strong></span>
+              <button data-v11-dm="fii_pulse" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold">🔄 Refresh FII/DII Flow</button>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <h3 class="font-extrabold text-sm">🔐 Demat Share Pledging &amp; Tax-Loss Harvesting</h3>
+            <div class="grid grid-cols-2 gap-2 text-center">
+              <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Demat Holdings</div><div class="font-extrabold">${fmtINR(Math.round(holdVal))}</div></div>
+              <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Pledged Collateral</div><div class="font-extrabold text-indigo-500">${fmtINR(dm.marginUnlocked)}</div></div>
+            </div>
+            <button data-v11-dm="pledge" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">🔐 Pledge Demat Shares (80% Margin Collateral)</button>
+            <button data-v11-dm="unpledge" class="w-full py-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold">🔓 Unpledge Collateral</button>
+            <button data-v11-dm="harvest_tax" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">🧾 Run STCG Tax-Loss Harvesting (Saved: ${fmtINR(dm.taxHarvested)})</button>
+          </div>
+        </div>`;
+    }
+
+    // 11D. GLOBAL CONGLOMERATE, FACTORIES, EXPORT FOREX & PATENTS
+    else if (activeV4Module === 'conglomerate') {
+      const cg = v4.v11.conglomerate;
+      body = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <h3 class="font-extrabold text-sm">🏭 Global Manufacturing Conglomerate &amp; Export Empire</h3>
+            <div class="grid grid-cols-4 gap-2 text-center">
+              <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Factories</div><div class="font-extrabold text-base">${cg.factories}</div></div>
+              <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Export Markets</div><div class="font-extrabold">${cg.exportCountries.length}</div></div>
+              <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Patents</div><div class="font-extrabold text-indigo-500">${cg.patents}</div></div>
+              <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Export Yield</div><div class="font-extrabold text-groww">${fmtINR(cg.monthlyExportProfit)}</div></div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button data-v11-cg="factory" class="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-left">🏭 Build Pithampur / Pune Plant<div class="text-[10px] font-normal opacity-90">₹5 Lakh capex · +₹95k export profit</div></button>
+              <button data-v11-cg="export_market" class="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-left">🚢 Expand to US / EU / UAE<div class="text-[10px] font-normal opacity-90">₹2.5 Lakh · Earn Forex USD</div></button>
+              <button data-v11-cg="patent" class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left hover:border-indigo-500">📜 File Deep-Tech Patent<div class="text-[10px] text-slate-500 font-normal">₹1 Lakh · Royalty + Valuation</div></button>
+              <button data-v11-cg="collect_export" class="p-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-left">💵 Collect Export Shipment FX<div class="text-[10px] font-normal opacity-90">Credit USD→INR to Bank</div></button>
+            </div>
+          </div>
+          <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-2.5">
+            <h3 class="font-extrabold text-sm">🌐 Active Export Footprint &amp; Supply Chain</h3>
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 text-[11px] space-y-1">
+              <div><strong>Countries:</strong> ${cg.exportCountries.join(', ')}</div>
+              <div><strong>Supply Chain Efficiency:</strong> ${cg.supplyEfficiency}% · <strong>Union Morale:</strong> ${cg.unionHappiness}%</div>
+            </div>
+            <button data-v11-cg="bonus_workers" class="w-full py-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-groww">🤝 Pay Factory Bonus (+12% Efficiency &amp; Morale)</button>
+          </div>
+        </div>`;
+    }
+
+    // 11E. INFRASTRUCTURE TENDERS, SMART TOWNSHIPS, MUNI BONDS & PUBLIC REPUTATION
+    else if (activeV4Module === 'infra_empire') {
+      const inf = v4.v11.infra;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-extrabold text-sm">🏗️ National Infrastructure Tenders, Smart Cities &amp; Philanthropy</h3>
+              <p class="text-[11px] text-slate-500">Public Reputation: <strong class="text-groww">${inf.publicRep}/100</strong> · Townships: <strong>${inf.townships}</strong> · Highways: <strong>${inf.highwayTenders}</strong> · Metro Lines: <strong>${inf.metroProjects}</strong></p>
+            </div>
+            <button data-v11-inf="collect_toll" class="px-3.5 py-2 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold">🛣️ Collect Toll &amp; Infra Payout</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button data-v11-inf="township" class="p-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-left">🏘️ Build Smart Township<div class="text-[10px] font-normal opacity-90">₹25 Lakh · High Recurring Rent</div></button>
+            <button data-v11-inf="highway" class="p-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-left">🛣️ Bid NHAI Highway Tender<div class="text-[10px] font-normal opacity-90">₹50 Lakh · Daily Toll Revenue</div></button>
+            <button data-v11-inf="metro" class="p-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-left">🚇 Indore/Mumbai Metro PPP<div class="text-[10px] font-normal opacity-90">₹1 Cr · Massive Prestige + Cash</div></button>
+            <button data-v11-inf="hospital" class="p-3 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left hover:border-pink-500">🏥 Build Charity Hospital (${inf.hospitalsBuilt})<div class="text-[10px] text-slate-500 font-normal">₹10 Lakh · Public Rep +15</div></button>
+          </div>
+        </div>`;
+    }
+
+    // 10A. BUY / OWN SimIPL FRANCHISE (HIGH REALISTIC VALUATIONS ₹680 Cr - ₹1,250 Cr+)
+    else if (activeV4Module === 'ipl_franchise') {
+      const ipl = v4.v10.ipl;
+      const own = ipl.ownFranchise;
+      const sel = ipl.franchises.find(f => f.id === ipl.selectedId) || ipl.franchises[0];
+      const ownedList = ipl.franchises.filter(f => f.ownedPct > 0);
+      const totalIplValCr = ownedList.reduce((s, f) => s + (f.valCr * f.ownedPct / 100), 0) + (own.created ? own.valCr : 0);
+      body = `
+        <div class="space-y-4 text-xs">
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-indigo-950 via-blue-950 to-slate-900 text-white border border-indigo-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-amber-300 font-bold">Virtual SimIPL Sports Equity &amp; Franchise Desk (100% Simulation)</div>
+              <h2 class="text-lg font-extrabold mt-0.5">🏏 Buy SimIPL Franchises &amp; Build Your Cricket Empire</h2>
+              <p class="text-[11px] text-slate-300 mt-0.5">Realistic Crore-Scale Valuations (₹740 Cr – ₹1,250 Cr+) · Buy 10% Stakes or 100% Takeover with 70% Bank Consortium Debt · Raise Prices via Auction Stars, Sponsors, Trophies &amp; NSE IPO!</p>
+            </div>
+            <div class="flex flex-wrap gap-2 text-right">
+              <div class="px-3 py-2 rounded-xl bg-white/10"><div class="text-[10px] text-slate-300">Bank Cash</div><div class="font-extrabold text-sm text-emerald-300">${fmtINR(bk.balance)}</div></div>
+              <div class="px-3 py-2 rounded-xl bg-white/10"><div class="text-[10px] text-slate-300">Your IPL Equity</div><div class="font-extrabold text-sm text-amber-300">${fmtCr(totalIplValCr)}</div></div>
+            </div>
+          </div>
+
+          <!-- Grid of 8 Iconic High-Value Virtual IPL Franchises -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-sm">🏟️ Franchise Marketplace (Realistic High Valuation)</h3>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 font-bold">1 Cr = ₹1,00,00,000</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                ${ipl.franchises.map(f => `
+                  <div data-v10-sel-fran="${f.id}" class="cursor-pointer p-3 rounded-xl border transition ${sel.id === f.id ? 'border-indigo-500 bg-indigo-500/10' : 'border-slate-200 dark:border-ink-800 bg-slate-50 dark:bg-ink-950 hover:border-indigo-400'}">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="font-extrabold text-xs">${f.name}</span>
+                      <span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-ink-800 font-mono text-[10px] font-bold">${f.code}</span>
+                    </div>
+                    <div class="text-[10px] text-slate-500 mt-0.5">${f.city} · ${f.stadium}</div>
+                    <div class="flex items-center justify-between mt-2">
+                      <div><span class="text-[10px] text-slate-400 block">Valuation</span><strong class="text-sm text-indigo-600 dark:text-indigo-400">${fmtCr(f.valCr)}</strong></div>
+                      <div class="text-right"><span class="text-[10px] text-slate-400 block">Squad · Fans</span><strong>${f.squadRating}/99 · ${f.fanbaseM}M</strong></div>
+                    </div>
+                    <div class="flex items-center justify-between mt-1.5 pt-1.5 border-t border-slate-200/70 dark:border-ink-800 text-[10px]">
+                      <span>🏆 ${f.trophies} Titles · Sponsor ${fmtCr(f.sponsorCr)}/yr</span>
+                      <strong class="${f.ownedPct > 0 ? 'text-groww' : 'text-slate-400'}">${f.ownedPct > 0 ? `Owned ${f.ownedPct}%` : 'Available'}</strong>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- Selected Franchise Deal Room & Valuation Booster -->
+            <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="font-extrabold text-sm">${sel.name} (${sel.code})</h3>
+                  <p class="text-[11px] text-slate-500">Current Price: <strong class="text-indigo-500">${fmtCr(sel.valCr)}</strong> · You Own: <strong class="text-groww">${sel.ownedPct}%</strong>${sel.debtCr ? ` · Debt: <strong class="text-loss">${fmtCr(sel.debtCr)}</strong>` : ''}</p>
+                </div>
+                ${sel.isPublic ? `<span class="px-2 py-1 rounded-lg bg-groww/15 text-groww font-mono font-bold text-[10px]">NSE: ${sel.ipoSym}</span>` : ''}
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 space-y-1 text-[11px]">
+                <div><strong>Roster Stars:</strong> ${sel.roster.join(' · ')}</div>
+                <div><strong>Record:</strong> ${sel.wins}W - ${sel.losses}L · <strong>Trophies:</strong> ${sel.trophies} · <strong>Annual Profit Pool:</strong> ${fmtCr(Math.round(sel.valCr * 0.14))}</div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <button data-v10-buy-fran="10" class="py-2 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Buy 10% Stake<div class="text-[10px] font-normal opacity-90">${fmtCr(+(sel.valCr * 0.10).toFixed(1))} Cash</div></button>
+                <button data-v10-buy-fran="100_cash" class="py-2 px-2 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold">Full 100% Buyout<div class="text-[10px] font-normal opacity-90">${fmtCr(sel.valCr)} Cash</div></button>
+                <button data-v10-buy-fran="100_lbo" class="col-span-2 py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">🏦 Leveraged Buyout (30% Cash + 70% Bank Consortium Debt)<div class="text-[10px] font-normal opacity-90">Pay ${fmtCr(+(sel.valCr * 0.30).toFixed(1))} Down · Finance ${fmtCr(+(sel.valCr * 0.70).toFixed(1))}</div></button>
+              </div>
+
+              <div class="pt-2 border-t border-slate-100 dark:border-ink-800 space-y-2">
+                <div class="font-bold text-[11px] uppercase tracking-wider text-slate-400">📈 Drive Franchise Valuation Higher (Owner Actions)</div>
+                <div class="grid grid-cols-2 gap-2">
+                  <button data-v10-fran-act="match" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-groww text-left">🏏 Play Matchday<div class="text-[10px] text-slate-500 font-normal">Win boosts val +₹45 Cr</div></button>
+                  <button data-v10-fran-act="sponsor" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-indigo-500 text-left">🤝 New Title Sponsor<div class="text-[10px] text-slate-500 font-normal">+₹30 Cr/yr · Val +8%</div></button>
+                  <button data-v10-fran-act="vipbox" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-amber-500 text-left">🏟️ VIP Stadium Boxes<div class="text-[10px] text-slate-500 font-normal">₹50 Cr capex · Val +14%</div></button>
+                  <button data-v10-fran-act="media" class="p-2 rounded-xl border border-slate-200 dark:border-ink-700 font-bold hover:border-emerald-500 text-left">📺 Claim Media Pool<div class="text-[10px] text-slate-500 font-normal">Collect annual BCCI-sim share</div></button>
+                  <button data-v10-fran-act="ipo" class="col-span-2 p-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white font-bold">🔔 List ${sel.code} Franchise on NSE Stock Exchange (IPO!)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Launch Your Own New Expansion IPL Franchise + Mega Player Auction -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="font-extrabold text-sm">🚀 Launch Your Own Expansion IPL Franchise</h3>
+                  <p class="text-[11px] text-slate-500">Bid for a brand-new city franchise (e.g. Indore Holkar Royals) · Realistic ₹850 Cr Expansion Bid</p>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${own.created ? 'bg-groww/15 text-groww' : 'bg-slate-200 dark:bg-ink-800 text-slate-500'}">${own.created ? 'ACTIVE FRANCHISE' : 'NOT LAUNCHED'}</span>
+              </div>
+              ${!own.created ? `
+                <div class="grid grid-cols-2 gap-2.5">
+                  <label class="block"><span class="text-[10px] text-slate-400">Franchise Name</span><input id="v10-own-name" value="${own.name}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                  <label class="block"><span class="text-[10px] text-slate-400">Home City</span><input id="v10-own-city" value="${own.city}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                  <label class="block"><span class="text-[10px] text-slate-400">Ticker / Short Code</span><input id="v10-own-code" value="${own.code}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-mono uppercase font-bold"></label>
+                  <label class="block"><span class="text-[10px] text-slate-400">Expansion Bid (₹ Cr)</span><input id="v10-own-bid" type="number" value="850" min="600" max="2000" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <button id="v10-launch-own-cash" class="py-2.5 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold">Launch (100% Cash)</button>
+                  <button id="v10-launch-own-lbo" class="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Launch (20% Down + 80% Consortium)</button>
+                </div>
+              ` : `
+                <div class="grid grid-cols-4 gap-2 text-center">
+                  <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Valuation</div><div class="font-extrabold text-indigo-500">${fmtCr(own.valCr)}</div></div>
+                  <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Auction Purse</div><div class="font-extrabold text-groww">${fmtCr(own.purseCr)}</div></div>
+                  <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Squad</div><div class="font-extrabold">${own.squadRating}/99</div></div>
+                  <div class="p-2 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Record</div><div class="font-extrabold">${own.wins}W-${own.losses}L</div></div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-indigo-500/10 text-[11px]"><strong>${own.name} (${own.city}):</strong> ${own.lastMatchLog}</div>
+                <div class="text-[11px] text-slate-500"><strong>Squad:</strong> ${own.roster.join(', ')}</div>
+                <div class="grid grid-cols-3 gap-2">
+                  <button data-v10-own-act="season" class="py-2 rounded-xl bg-groww text-white font-bold">🏏 Play 14-Match Season</button>
+                  <button data-v10-own-act="hype" class="py-2 rounded-xl bg-amber-600 text-white font-bold">📈 Pump Brand Val (+12%)</button>
+                  <button data-v10-own-act="ipo" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">🔔 Launch Franchise IPO</button>
+                </div>
+              `}
+            </div>
+
+            <!-- Live Mega Player Auction -->
+            <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-sm">🔨 SimIPL Mega Player Auction (Sign Stars to Raise Price!)</h3>
+                <span class="text-[10px] text-slate-400">Applies to Your Expansion or Selected Owned Team</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                ${ipl.auctionPool.map(p => `
+                  <div class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-800 bg-slate-50 dark:bg-ink-950 flex flex-col justify-between gap-2">
+                    <div>
+                      <div class="font-bold text-xs">${p.name}</div>
+                      <div class="text-[10px] text-slate-500">${p.role} · Squad +${p.ratingBoost} · Val +${fmtCr(p.valBoostCr)}</div>
+                    </div>
+                    <button data-v10-bid-player="${p.id}" ${p.bought ? 'disabled' : ''} class="w-full py-1.5 rounded-lg font-bold text-[11px] ${p.bought ? 'bg-slate-300 dark:bg-ink-800 text-slate-500' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}">
+                      ${p.bought ? '✅ Signed in Squad' : `Bid & Sign (${fmtCr(p.priceCr)})`}
+                    </button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    // 10B. LAUNCH YOUR OWN IPL-STYLE T20 CRICKET LEAGUE ("MAKE OWN IPL")
+    else if (activeV4Module === 'own_ipl') {
+      const lg = v4.v10.ownLeague;
+      body = `
+        <div class="space-y-4 text-xs">
+          <div class="p-4 rounded-2xl bg-gradient-to-r from-amber-900 via-orange-900 to-slate-900 text-white border border-amber-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-amber-300 font-bold">Own T20 Cricket League Commissioner Desk</div>
+              <h2 class="text-lg font-extrabold mt-0.5">🏆 Create &amp; Own Your Own IPL-Style T20 League</h2>
+              <p class="text-[11px] text-amber-100/80 mt-0.5">Launch your own national T20 league, auction franchises to billionaire syndicates, sell ₹5,000 Cr+ TV/Digital Media Rights, run seasons &amp; take the League public on NSE!</p>
+            </div>
+            <div class="px-3.5 py-2 rounded-xl bg-white/10 text-right">
+              <div class="text-[10px] text-amber-200">League Valuation</div>
+              <div class="font-extrabold text-base text-amber-300">${lg.created ? fmtCr(lg.valuationCr) : 'Not Created'}</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <h3 class="font-extrabold text-sm">1️⃣ League Charter &amp; Monetization Engine</h3>
+              ${!lg.created ? `
+                <div class="space-y-2.5">
+                  <label class="block"><span class="text-[10px] text-slate-400">Your T20 League Name</span><input id="v10-lg-name" value="${lg.name}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <label class="block"><span class="text-[10px] text-slate-400">Short Code</span><input id="v10-lg-code" value="${lg.shortCode}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-mono uppercase font-bold"></label>
+                    <label class="block"><span class="text-[10px] text-slate-400">Teams</span><select id="v10-lg-teams" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"><option value="6">6 City Teams</option><option value="8" selected>8 City Teams</option><option value="10">10 City Teams</option></select></label>
+                  </div>
+                  <label class="block"><span class="text-[10px] text-slate-400">Base Franchise Bid Price (₹ Cr per team)</span><input id="v10-lg-base" type="number" value="${lg.baseBidCr}" min="400" max="1500" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                  <button id="v10-lg-create" class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">🏛️ Register &amp; Launch Own T20 League (₹10 Cr Setup Fee)</button>
+                </div>
+              ` : `
+                <div class="grid grid-cols-2 gap-2 text-center">
+                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Franchise Fees</div><div class="font-extrabold text-groww">${fmtCr(lg.franchiseFeesCr)}</div></div>
+                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">5-Yr Media Rights</div><div class="font-extrabold text-indigo-500">${fmtCr(lg.mediaRightsCr)}</div></div>
+                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Title Sponsor</div><div class="font-extrabold">${lg.titleSponsor} (${fmtCr(lg.titleSponsorCr)}/yr)</div></div>
+                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Seasons Played</div><div class="font-extrabold">${lg.seasonsPlayed} · 🏆 ${lg.champion}</div></div>
+                </div>
+                <div class="space-y-2 pt-1">
+                  <button data-v10-lg-act="auction_teams" class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">${lg.franchisesSold ? '✅ Re-Auction Expansion Teams (+₹950 Cr)' : `🔨 Step 1: Auction ${lg.teamCount} Franchises to Billionaires`}</button>
+                  <button data-v10-lg-act="media_rights" class="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">📺 Step 2: Auction TV &amp; Digital Media Rights (SimJio vs SimStar)</button>
+                  <button data-v10-lg-act="title_sponsor" class="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold">🤝 Step 3: Sign Mega Title Sponsor (+₹450 Cr/yr)</button>
+                  <button data-v10-lg-act="run_season" class="w-full py-2.5 rounded-xl bg-groww hover:bg-groww-hover text-white font-bold">🏏 Step 4: Run Full ${lg.shortCode} T20 Season &amp; Collect Profits!</button>
+                  <button data-v10-lg-act="league_ipo" class="w-full py-2 rounded-xl bg-slate-900 dark:bg-purple-600 text-white font-bold">🔔 Step 5: List ${lg.shortCode} League Holding Co. on NSE IPO!</button>
+                </div>
+              `}
+            </div>
+
+            <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-sm">📊 ${lg.created ? `${lg.name} (${lg.shortCode})` : 'League'} Live Points Table &amp; Season Awards</h3>
+                <span class="text-[11px] text-slate-500">Broadcaster: <strong>${lg.mediaPartner}</strong></span>
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20"><div class="text-[10px] text-amber-600 font-bold">🏆 Champion</div><div class="font-extrabold text-xs mt-0.5">${lg.champion}</div></div>
+                <div class="p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20"><div class="text-[10px] text-orange-600 font-bold">🧢 Orange Cap</div><div class="font-extrabold text-xs mt-0.5">${lg.orangeCap}</div></div>
+                <div class="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20"><div class="text-[10px] text-purple-600 font-bold">🧢 Purple Cap</div><div class="font-extrabold text-xs mt-0.5">${lg.purpleCap}</div></div>
+              </div>
+              ${lg.table.length ? `
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse text-[11px]">
+                    <thead><tr class="border-b border-slate-200 dark:border-ink-800 text-slate-400"><th class="py-1.5">#</th><th>Franchise</th><th>Owner Group</th><th class="text-right">W</th><th class="text-right">L</th><th class="text-right">Pts</th><th class="text-right">Val</th></tr></thead>
+                    <tbody>
+                      ${lg.table.map((t, idx) => `
+                        <tr class="border-b border-slate-100 dark:border-ink-800/60 ${idx < 4 ? 'bg-emerald-500/5' : ''}">
+                          <td class="py-1.5 font-bold">${idx + 1}</td>
+                          <td class="font-bold">${t.name}</td>
+                          <td class="text-slate-500">${t.owner}</td>
+                          <td class="text-right font-mono">${t.w}</td>
+                          <td class="text-right font-mono">${t.l}</td>
+                          <td class="text-right font-extrabold text-groww">${t.pts}</td>
+                          <td class="text-right font-mono">${fmtCr(t.valCr)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : `<div class="p-6 text-center text-slate-400 rounded-xl bg-slate-50 dark:bg-ink-950">Create your league and auction teams to generate your live Points Table &amp; Billionaire Owners!</div>`}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    // 49. PROPER AI BUSINESS GROWTH GAME (POWERED BY GEMINI AI)
+    else if (activeV4Module === 'business') {
       const bz = v4.business;
-      const offices = ['Home Desk (₹0/d)', 'Indore Vijay Nagar Office (₹1,500/d)', 'Mumbai BKC HQ (₹6,000/d)'];
+      const offices = ['Home Garage Desk', 'Indore Vijay Nagar Office', 'Mumbai BKC Corporate HQ'];
+      const stageName = bz.isPublic ? '🏛️ Public NSE Conglomerate' : bz.valuation >= 500000 ? '🦄 Decacorn Scaleup' : bz.valuation >= 150000 ? '🚀 Series A Growth' : bz.valuation >= 80000 ? '🌱 Seed Funded' : '💡 Garage Startup';
       const nextOffCost = bz.officeTier === 0 ? 5000 : bz.officeTier === 1 ? 25000 : 0;
       const apiLive = !!(state.aiClientApi && state.aiClientApi.enabled && state.aiClientApi.apiKey);
       body = `
         <div class="space-y-4 text-xs">
-          <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Company Valuation</div><div class="text-base font-extrabold text-groww tabular mt-0.5">${fmtINR(bz.valuation)}</div></div>
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Daily Net Profit</div><div class="text-base font-extrabold tabular mt-0.5">${fmtINR(bz.dailyRev - bz.dailyCost)}/d</div></div>
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Team Size</div><div class="text-base font-extrabold mt-0.5">${bz.staff} Staff</div></div>
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Brand Hype</div><div class="text-base font-extrabold text-amber-500 mt-0.5">${bz.hype}/100</div></div>
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">SEBI / Compliance</div><div class="text-base font-extrabold text-indigo-500 mt-0.5">${bz.compliance}%</div></div>
+          <!-- Top Founder KPI Strip -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Valuation</div><div class="text-sm font-extrabold text-groww tabular">${fmtINR(bz.valuation)}</div></div>
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Net Profit/Day</div><div class="text-sm font-extrabold tabular">${fmtINR(bz.dailyRev - bz.dailyCost)}</div></div>
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Customers</div><div class="text-sm font-extrabold text-indigo-500 tabular">${(bz.customers || 120).toLocaleString('en-IN')}</div></div>
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Team / R&amp;D</div><div class="text-sm font-extrabold">${bz.staff} Staff · Lv.${bz.rdLevel}</div></div>
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Products / B2B</div><div class="text-sm font-extrabold">${bz.products.length} Prod · ${bz.b2bContracts.length} B2B</div></div>
+            <div class="p-3 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-[10px] text-slate-400">Stage</div><div class="text-[11px] font-extrabold text-amber-500 truncate">${stageName}</div></div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <!-- Left: Business Operations & IPO Launch -->
+            <!-- Left: Operations, Products, R&D, B2B & Quick IPO Jump -->
             <div class="lg:col-span-5 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
               <div class="flex items-center justify-between">
                 <div>
                   <h3 class="font-extrabold text-sm">🏢 ${bz.name}</h3>
                   <p class="text-[11px] text-slate-500">${bz.type} · ${offices[bz.officeTier]}</p>
                 </div>
-                ${bz.isPublic ? `<span class="px-2 py-0.5 rounded-full bg-groww/15 text-groww font-bold text-[10px]">NSE: ${bz.ipoSymbol}</span>` : ''}
+                ${bz.isPublic ? `<button data-chat-open-stock="${bz.ipoSymbol}" class="px-2.5 py-1 rounded-full bg-groww/15 text-groww font-bold text-[10px] hover:underline">NSE: ${bz.ipoSymbol} →</button>` : `<button data-v4-mod="founderipo" class="px-2.5 py-1 rounded-full bg-indigo-600 text-white font-bold text-[10px]">🚀 Launch IPO</button>`}
               </div>
+
               <div class="grid grid-cols-2 gap-2">
-                <input id="v5-biz-name" value="${bz.name}" placeholder="Your Business Name" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-semibold">
+                <input id="v5-biz-name" value="${bz.name}" placeholder="Business Name" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-semibold">
                 <select id="v5-biz-type" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-semibold">
-                  ${['Wealth Brokerage & FinTech','Indore Chai & Cafe Chain','AI Software Agency','D2C Fashion Brand','EV Charging Startup'].map(t => `<option ${bz.type===t?'selected':''}>${t}</option>`).join('')}
+                  ${['Wealth Brokerage & FinTech','Indore Chai & Cafe Chain','AI Software Agency','D2C Fashion Brand','EV Charging Startup','Quick-Commerce Delivery'].map(t => `<option ${bz.type===t?'selected':''}>${t}</option>`).join('')}
                 </select>
               </div>
-              <button id="v5-biz-save-meta" class="w-full py-1.5 rounded-xl bg-slate-100 dark:bg-ink-800 font-bold hover:bg-emerald-500/15">Save Business Identity</button>
-              <div class="grid grid-cols-2 gap-2 pt-1">
-                <button id="v5-biz-collect" class="py-2 rounded-xl bg-groww text-white font-bold">💰 Collect Daily Profit</button>
-                <button id="v5-biz-hire" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">👥 Hire Staff (₹2,500)</button>
-                <button id="v5-biz-mkt" class="py-2 rounded-xl bg-amber-500 text-white font-bold">📣 Viral Ads (₹1,500)</button>
-                <button id="v5-biz-audit" class="py-2 rounded-xl bg-slate-800 text-white font-bold">🛡️ Compliance Audit</button>
+              <button id="v5-biz-save-meta" class="w-full py-1.5 rounded-xl bg-slate-100 dark:bg-ink-800 font-bold hover:bg-emerald-500/15">Save Brand Identity</button>
+
+              <div class="grid grid-cols-2 gap-2">
+                <button id="v5-biz-collect" class="py-2 rounded-xl bg-groww text-white font-bold">💰 Collect Profit</button>
+                <button id="v5-biz-hire" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">👥 Hire Staff (₹2.5K)</button>
+                <button id="v8-biz-newprod" class="py-2 rounded-xl bg-emerald-500/15 text-groww font-bold">📦 Launch Product (₹3K)</button>
+                <button id="v8-biz-rd" class="py-2 rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-bold">🔬 Upgrade R&amp;D (₹2K)</button>
+                <button id="v8-biz-b2b" class="py-2 rounded-xl bg-amber-500 text-white font-bold">🤝 Sign B2B Deal</button>
+                <button id="v5-biz-mkt" class="py-2 rounded-xl bg-slate-800 text-white font-bold">📣 PR &amp; Ads (₹1.5K)</button>
+                <button id="v5-biz-audit" class="col-span-2 py-1.5 rounded-xl bg-slate-100 dark:bg-ink-800 font-bold">🛡️ Run Compliance Audit (${bz.compliance}%)</button>
               </div>
-              ${nextOffCost > 0 ? `<button id="v5-biz-office" class="w-full py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-groww font-bold">🏢 Upgrade Office → ${offices[bz.officeTier + 1]} (${fmtINR(nextOffCost)})</button>` : '<div class="text-center text-[11px] text-groww font-bold">🏆 Mumbai BKC Flagship HQ Unlocked!</div>'}
-              ${!bz.isPublic ? `<button id="v5-biz-ipo" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-600 text-white font-extrabold">🚀 Take Business Public (Launch Live NSE IPO!)</button>` : ''}
+
+              ${nextOffCost > 0 ? `<button id="v5-biz-office" class="w-full py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-groww font-bold">🏢 Upgrade Office → ${offices[bz.officeTier + 1]} (${fmtINR(nextOffCost)})</button>` : '<div class="text-center text-[11px] text-groww font-bold">🏆 Mumbai BKC Corporate HQ Unlocked!</div>'}
+              <button id="v5-biz-ipo" data-v4-mod="founderipo" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-indigo-600 text-white font-extrabold">${bz.isPublic ? '🏛️ Manage My Public Stock & Dividends →' : '🚀 Open Founder IPO & Stock Launchpad →'}</button>
             </div>
 
-            <!-- Right: Gemini AI CEO Decision & Business Event Engine -->
-            <div class="lg:col-span-7 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 class="font-extrabold text-sm">🤖 Gemini AI Business Simulator</h3>
-                  <p class="text-[11px] text-slate-500">${apiLive ? '⚡ Powered live by your connected Gemini AI API' : 'Smart Local Engine active (connect Gemini API in Chats for live AI stories!)'}</p>
+            <!-- Right: Gemini AI Growth Coach (AI Gives Actionable Options to Make Business Big!) -->
+            <div class="lg:col-span-7 space-y-4">
+              <!-- AI Growth Options Board -->
+              <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="font-extrabold text-sm">🧠 Gemini AI Growth Coach — Options to Make Your Business BIG</h3>
+                    <p class="text-[11px] text-slate-500">${apiLive ? '⚡ Live Gemini AI generates custom expansion moves for your exact business' : 'Smart Growth Engine active (connect Gemini API in Chats for live AI ideas!)'}</p>
+                  </div>
+                  <button id="v8-ai-growth-refresh" class="px-3 py-1.5 rounded-xl bg-groww text-white font-bold hover:opacity-90">${bizAiLoading ? '⏳ AI Thinking...' : '✨ Ask AI for 4 New Growth Moves'}</button>
                 </div>
-                <button id="v5-biz-new-ai" class="px-3 py-1.5 rounded-xl bg-groww text-white font-bold hover:opacity-90">${bizAiLoading ? '⏳ Thinking...' : '⚡ New AI Scenario'}</button>
-              </div>
-
-              <div class="p-3.5 rounded-2xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 space-y-2.5">
-                <div class="font-extrabold text-sm text-indigo-600 dark:text-indigo-400">${bz.aiScenario.title}</div>
-                <p class="text-xs leading-relaxed text-slate-700 dark:text-slate-200">${bz.aiScenario.story}</p>
-                <div class="space-y-1.5 pt-1">
-                  ${(bz.aiScenario.choices || []).map((ch, idx) => `<button data-v5-biz-choice="${idx}" class="w-full text-left px-3 py-2 rounded-xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-700 hover:border-groww font-semibold transition">${idx + 1}. ${ch}</button>`).join('')}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  ${(bz.aiGrowthOptions || []).map((opt, idx) => `
+                    <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 flex flex-col justify-between gap-2">
+                      <div>
+                        <div class="font-extrabold text-xs text-indigo-600 dark:text-indigo-400">${opt.title}</div>
+                        <p class="text-[11px] text-slate-500 mt-0.5">${opt.desc}</p>
+                      </div>
+                      <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-ink-800">
+                        <span class="text-[10px] font-bold text-slate-500">Cost: ${fmtINR(opt.cost)}</span>
+                        <button data-v8-exec-growth="${idx}" class="px-2.5 py-1 rounded-lg bg-groww text-white font-bold text-[10px] hover:opacity-90">Execute Move</button>
+                      </div>
+                    </div>
+                  `).join('')}
                 </div>
               </div>
 
-              <div class="flex gap-2">
-                <input id="v5-biz-custom-act" placeholder="Or type ANY custom CEO move (e.g. 'Partner with Zepto for delivery')..." class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 text-xs">
-                <button id="v5-biz-custom-btn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">Execute via AI</button>
+              <!-- Interactive AI Boardroom Scenario & Custom CEO Command -->
+              <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="font-extrabold text-sm">🤖 Live Boardroom Dilemma &amp; Custom CEO Move</h3>
+                  <button id="v5-biz-new-ai" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-ink-800 font-bold text-[10px] hover:bg-emerald-500/15">⚡ New Dilemma</button>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 space-y-2">
+                  <div class="font-extrabold text-xs">${bz.aiScenario.title}</div>
+                  <p class="text-[11px] text-slate-600 dark:text-slate-300">${bz.aiScenario.story}</p>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${(bz.aiScenario.choices || []).map((ch, idx) => `<button data-v5-biz-choice="${idx}" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-700 hover:border-groww font-semibold text-[10px]">${idx + 1}. ${ch}</button>`).join('')}
+                  </div>
+                </div>
+                <div class="flex gap-2">
+                  <input id="v5-biz-custom-act" placeholder="Type ANY custom move (e.g. 'Launch Indore-to-Mumbai franchise with Zepto')..." class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 text-xs">
+                  <button id="v5-biz-custom-btn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">Run with AI</button>
+                </div>
+                ${bz.history.length ? `<div class="space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-slate-100 dark:border-ink-800">
+                  ${bz.history.slice(0, 4).map(h => `<div class="text-[11px] text-slate-500"><strong class="text-slate-800 dark:text-slate-200">${h.act}:</strong> ${h.outcome}</div>`).join('')}
+                </div>` : ''}
               </div>
-
-              ${bz.history.length ? `<div class="space-y-1.5 max-h-36 overflow-y-auto pt-1 border-t border-slate-100 dark:border-ink-800">
-                <div class="text-[10px] font-bold uppercase text-slate-400">Recent CEO Decisions</div>
-                ${bz.history.slice(0, 5).map(h => `<div class="p-2 rounded-lg bg-slate-50 dark:bg-ink-950 text-[11px]"><strong>${h.act}:</strong> ${h.outcome}</div>`).join('')}
-              </div>` : ''}
             </div>
           </div>
+
+          <!-- GrowSim 10.0: Realistic Corporate P&L, VC/PE Funding Rounds, C-Suite CXOs & M&A -->
+          ${(() => {
+            const br = v4.v10.bizRealism;
+            const roundNames = ['Bootstrapped Pvt Ltd', 'Series A Funded', 'Series B Scaleup', 'Series C Pre-Unicorn', 'Pre-IPO Decacorn'];
+            const arrVal = Math.round((bz.revenue || 25000) * 12);
+            const ebitdaVal = Math.round(arrVal * (br.ebitdaMargin / 100));
+            return `
+            <div class="mt-4 bg-white dark:bg-ink-900 rounded-2xl border border-indigo-500/30 p-4 space-y-3 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-extrabold text-sm">🏦 Realistic Corporate Finance, VC Funding &amp; M&amp;A Desk</h3>
+                  <p class="text-[11px] text-slate-500">Stage: <strong class="text-indigo-500">${roundNames[Math.min(br.vcRound, 4)]}</strong> · Founder Equity: <strong>${br.founderEquityPct}%</strong> · EV/EBITDA: <strong>${br.evMultiple}x</strong> · Big-4 Audit: <strong class="${br.auditedByBig4 ? 'text-groww' : 'text-amber-500'}">${br.auditedByBig4 ? 'Verified ✅' : 'Pending'}</strong></p>
+                </div>
+                <div class="flex gap-2 text-right">
+                  <div class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Annual ARR</div><div class="font-extrabold">${fmtINR(arrVal)}</div></div>
+                  <div class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">EBITDA (${br.ebitdaMargin}%)</div><div class="font-extrabold text-groww">${fmtINR(ebitdaVal)}</div></div>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                <button data-v10-biz="vc_round" class="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-left">🦄 Raise VC / PE Round<div class="text-[10px] font-normal opacity-90">12% equity · Huge Cash + Val</div></button>
+                <button data-v10-biz="hire_cfo" ${br.cxos.cfo ? 'disabled' : ''} class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left ${br.cxos.cfo ? 'opacity-50' : 'hover:border-groww'}">${br.cxos.cfo ? '✅ CFO Hired' : '👔 Hire CFO'}<div class="text-[10px] text-slate-500 font-normal">Margin +6% · IPO Ready</div></button>
+                <button data-v10-biz="hire_cto" ${br.cxos.cto ? 'disabled' : ''} class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left ${br.cxos.cto ? 'opacity-50' : 'hover:border-groww'}">${br.cxos.cto ? '✅ CTO Hired' : '💻 Hire CTO'}<div class="text-[10px] text-slate-500 font-normal">EV Multiple +4x</div></button>
+                <button data-v10-biz="hire_cmo" ${br.cxos.cmo ? 'disabled' : ''} class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left ${br.cxos.cmo ? 'opacity-50' : 'hover:border-groww'}">${br.cxos.cmo ? '✅ CMO Hired' : '📣 Hire CMO'}<div class="text-[10px] text-slate-500 font-normal">Revenue +45%</div></button>
+                <button data-v10-biz="big4_audit" ${br.auditedByBig4 ? 'disabled' : ''} class="p-2.5 rounded-xl border border-slate-200 dark:border-ink-700 font-bold text-left ${br.auditedByBig4 ? 'opacity-50' : 'hover:border-amber-500'}">${br.auditedByBig4 ? '✅ Big-4 Audited' : '📋 Big-4 SEBI Audit'}<div class="text-[10px] text-slate-500 font-normal">Boosts QIB IPO GMP</div></button>
+                <button data-v10-biz="acquire_rival" class="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-left">🏢 M&amp;A Buy Rival (${br.acquisitions})<div class="text-[10px] font-normal opacity-90">Scale into Crore Unicorn</div></button>
+              </div>
+            </div>`;
+          })()}
+        </div>`;
+    }
+
+    // 49B. PROPER FOUNDER IPO & OWN STOCK LAUNCHPAD (DRHP -> ROADSHOW -> LIVE IPO -> LISTING BELL -> PROMOTER ACTIONS)
+    else if (activeV4Module === 'founderipo') {
+      const bz = v4.business;
+      const d = bz.ipoDraft;
+      const mySt = bz.ipoSymbol ? stocks.find(s => s.symbol === bz.ipoSymbol) : null;
+      const myHold = bz.ipoSymbol && state.holdings[bz.ipoSymbol] ? state.holdings[bz.ipoSymbol] : null;
+      body = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <!-- Step-by-step IPO Launchpad -->
+          <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <h3 class="font-extrabold text-sm">🚀 Launch Your Own IPO &amp; Stock on Virtual NSE/BSE</h3>
+                <p class="text-[11px] text-slate-500">Stage: <strong class="text-groww uppercase">${bz.ipoStage.replace('_', ' ')}</strong> · Company Val: <strong>${fmtINR(bz.valuation)}</strong></p>
+              </div>
+            </div>
+
+            ${bz.ipoStage !== 'LISTED' ? `
+              <div class="grid grid-cols-2 gap-2.5">
+                <label class="block"><span class="text-[10px] text-slate-400">Stock Ticker Symbol</span><input id="v8-ipo-sym" value="${d.sym}" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-mono uppercase font-bold"></label>
+                <label class="block"><span class="text-[10px] text-slate-400">Issue Price Band High (₹)</span><input id="v8-ipo-px" type="number" value="${d.bandHigh}" min="20" max="5000" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                <label class="block"><span class="text-[10px] text-slate-400">IPO Lot Size (Shares)</span><input id="v8-ipo-lot" type="number" value="${d.lotSize}" min="5" max="200" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+                <label class="block"><span class="text-[10px] text-slate-400">Your Promoter Shares</span><input id="v8-ipo-prom" type="number" value="${d.promoterShares}" min="50" max="2000" class="w-full mt-0.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold"></label>
+              </div>
+
+              <div class="space-y-2 pt-1">
+                <button id="v8-ipo-drhp" class="w-full py-2.5 rounded-xl font-bold flex items-center justify-between px-4 ${bz.ipoStage === 'PRIVATE' ? 'bg-indigo-600 text-white' : 'bg-emerald-500/15 text-groww'}">
+                  <span>1. File DRHP with Virtual SEBI</span><span>${bz.ipoStage === 'PRIVATE' ? 'File Now →' : 'Approved ✓'}</span>
+                </button>
+                <button id="v8-ipo-roadshow" class="w-full py-2.5 rounded-xl font-bold flex items-center justify-between px-4 ${bz.ipoStage === 'DRHP_FILED' ? 'bg-amber-500 text-white' : bz.ipoStage === 'ROADSHOW' ? 'bg-emerald-500/15 text-groww' : 'bg-slate-100 dark:bg-ink-800 text-slate-400'}">
+                  <span>2. Anchor Roadshow &amp; Open Public IPO</span><span>${bz.ipoStage === 'ROADSHOW' ? `Subscribed ${d.subMult}x · GMP +${d.gmpPct}% ✓` : 'Launch Roadshow →'}</span>
+                </button>
+                <button id="v8-ipo-bell" class="w-full py-3 rounded-xl font-extrabold flex items-center justify-between px-4 ${bz.ipoStage === 'ROADSHOW' ? 'bg-gradient-to-r from-emerald-500 to-indigo-600 text-white shadow-lg' : 'bg-slate-100 dark:bg-ink-800 text-slate-400'}">
+                  <span>3. 🔔 Ring NSE Listing Bell &amp; List Live Stock!</span><span>List Publicly →</span>
+                </button>
+              </div>
+            ` : `
+              <div class="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+                <div class="flex justify-between items-center">
+                  <div><div class="text-[10px] font-bold uppercase text-groww">LIVE LISTED ON NSE &amp; BSE</div><div class="text-base font-extrabold">${bz.name} (${bz.ipoSymbol})</div></div>
+                  <strong class="text-lg text-groww tabular">${mySt ? fmtINR(mySt.price) : 'Listed'}</strong>
+                </div>
+                <div class="text-slate-600 dark:text-slate-300">Your Promoter Demat Stake: <strong>${myHold ? myHold.qty : 0} shares</strong> (Value: <strong>${myHold && mySt ? fmtINR(myHold.qty * mySt.price) : '₹0'}</strong>)</div>
+                <button data-chat-open-stock="${bz.ipoSymbol}" class="w-full py-2 rounded-xl bg-groww text-white font-bold">📈 Open Live Chart &amp; Trade ${bz.ipoSymbol} →</button>
+              </div>
+            `}
+          </div>
+
+          <!-- Right: Promoter Corporate Actions & Live Public Company Controls -->
+          <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <h3 class="font-extrabold text-sm">🏛️ Promoter Controls &amp; Corporate Actions</h3>
+            <p class="text-[11px] text-slate-500">Once your company is listed on the exchange, act as Chairman &amp; Promoter to grow your share price and raise institutional capital.</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button id="v8-prom-buyback" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left space-y-0.5"><div class="font-extrabold text-groww">📈 Share Buyback (₹5,000)</div><div class="text-[10px] text-slate-500">Boosts your stock price +8% &amp; investor confidence</div></button>
+              <button id="v8-prom-div" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left space-y-0.5"><div class="font-extrabold text-indigo-500">💵 Declare Dividend</div><div class="text-[10px] text-slate-500">Pays promoter dividend directly to your bank</div></button>
+              <button id="v8-prom-qip" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left space-y-0.5"><div class="font-extrabold text-amber-500">🏦 QIP / FPO Capital Raise</div><div class="text-[10px] text-slate-500">Raise +₹20,000 fresh institutional capital</div></button>
+              <button id="v8-prom-split" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left space-y-0.5"><div class="font-extrabold">✂️ 2:1 Stock Split</div><div class="text-[10px] text-slate-500">Doubles liquidity &amp; your promoter shares</div></button>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 text-[11px] text-slate-500">
+              <strong>Tip:</strong> When you run Step 2 (Roadshow), your company is also added live into the <strong>IPO Centre</strong> tab so you can apply for your own IPO with any Demo PAN!
+            </div>
+          </div>
+
+          <!-- GrowSim 10.0: Realistic SEBI Mainboard IPO Book-Building, BRLM, OFS, GMP & Quarterly Earnings -->
+          ${(() => {
+            const br = v4.v10.bizRealism;
+            const totalSub = +(br.subQib * 0.5 + br.subHni * 0.15 + br.subRetail * 0.35).toFixed(1);
+            return `
+            <div class="lg:col-span-12 bg-white dark:bg-ink-900 rounded-2xl border border-emerald-500/30 p-4 space-y-3 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 class="font-extrabold text-sm">🏛️ Realistic SEBI Mainboard Book-Building, GMP &amp; Post-IPO Earnings Desk</h3>
+                  <p class="text-[11px] text-slate-500">BRLM Banker: <strong>${br.brlm}</strong> · Promoter OFS Cash-Out: <strong>${br.ofsPct}%</strong> · Live GMP: <strong class="text-groww">+${br.gmpPct}%</strong> · FII/DII Stake: <strong>${br.fiiHoldingPct}%</strong></p>
+                </div>
+                <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold">Total Subscription: ${totalSub}x</span>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 space-y-2">
+                  <div class="font-bold text-[11px]">1. Merchant Banker &amp; OFS Structure</div>
+                  <select id="v10-ipo-brlm" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-ink-700 bg-white dark:bg-ink-900 font-bold">
+                    ${['SimKotak IB', 'SimICICI Securities', 'SimMorgan Stanley India', 'SimGoldman Sachs India'].map(b => `<option ${br.brlm === b ? 'selected' : ''}>${b}</option>`).join('')}
+                  </select>
+                  <label class="block text-[10px] text-slate-500">Offer For Sale (OFS) Promoter Cash-Out: <strong>${br.ofsPct}%</strong>
+                    <input id="v10-ipo-ofs" type="range" min="0" max="40" step="5" value="${br.ofsPct}" class="w-full mt-1">
+                  </label>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 space-y-2">
+                  <div class="font-bold text-[11px]">2. Live 3-Day Book-Building Subscription</div>
+                  <div class="grid grid-cols-3 gap-1.5 text-center">
+                    <div class="p-1.5 rounded-lg bg-white dark:bg-ink-900"><div class="text-[9px] text-slate-400">QIB (50%)</div><div class="font-extrabold text-indigo-500">${br.subQib}x</div></div>
+                    <div class="p-1.5 rounded-lg bg-white dark:bg-ink-900"><div class="text-[9px] text-slate-400">NII/HNI</div><div class="font-extrabold text-amber-500">${br.subHni}x</div></div>
+                    <div class="p-1.5 rounded-lg bg-white dark:bg-ink-900"><div class="text-[9px] text-slate-400">Retail RII</div><div class="font-extrabold text-groww">${br.subRetail}x</div></div>
+                  </div>
+                  <button id="v10-ipo-runbook" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">📊 Run 3-Day Anchor &amp; QIB Book-Building</button>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950 space-y-2">
+                  <div class="font-bold text-[11px]">3. Post-Listing Quarterly Earnings Call (Q${br.quartersReported + 1})</div>
+                  <div class="text-[10px] text-slate-500">${br.lastEarningsNote}</div>
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <button id="v10-ipo-earnings" class="py-1.5 rounded-lg bg-groww hover:bg-groww-hover text-white font-bold">📈 Announce Q${br.quartersReported + 1} Results</button>
+                    <button id="v10-ipo-ofs-cashout" class="py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold">💸 Execute Block Deal</button>
+                  </div>
+                </div>
+              </div>
+            </div>`;
+          })()}
         </div>`;
     }
 
@@ -4074,6 +5001,217 @@ BEHAVIOR RULES:
                 <button data-v7-miss="${m.id}|${m.reward}" class="px-2.5 py-1 rounded-lg font-bold text-[10px] ${done ? 'bg-emerald-500/15 text-groww' : 'bg-groww text-white'}">${done ? 'Claimed ✓' : 'Claim Reward'}</button>
               </div>`;
             }).join('')}
+          </div>
+        </div>`;
+    }
+
+        // 61. PRO INTRADAY SCALPER & ALGO TERMINAL (10 FUNCTIONS)
+    else if (activeV4Module === 'scalper') {
+      const s9 = v4.v9;
+      const st = stocks.find(x => x.symbol === s9.scalpSym) || stocks[0];
+      const vwap = +(st.price * 0.996).toFixed(2);
+      body = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
+            <div class="flex justify-between items-center"><h3 class="font-extrabold text-sm">⚡ 1-Click Intraday Scalper Terminal</h3><span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-groww font-bold">Streak: ${s9.scalpStreak}🔥</span></div>
+            <div class="grid grid-cols-2 gap-2">
+              <select id="v9-sc-sym" class="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-ink-700 bg-slate-50 dark:bg-ink-950 font-bold">
+                ${stocks.slice(0, 20).map(x => `<option value="${x.symbol}" ${x.symbol===s9.scalpSym?'selected':''}>${x.symbol} (₹${x.price.toFixed(1)})</option>`).join('')}
+              </select>
+              <div class="flex gap-1">
+                ${[10,25,50,100].map(q => `<button data-v9-sc-qty="${q}" class="flex-1 rounded-xl font-bold ${s9.scalpQty===q?'bg-groww text-white':'bg-slate-100 dark:bg-ink-800'}">${q}</button>`).join('')}
+              </div>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 flex justify-between"><span>VWAP: <strong>${fmtINR(vwap)}</strong></span><span>Dev: <strong class="text-groww">+0.4%</strong></span><span>Scalp P&amp;L: <strong class="${s9.scalpPnl>=0?'text-groww':'text-loss'}">${fmtINR(s9.scalpPnl)}</strong></span></div>
+            <div class="grid grid-cols-2 gap-2">
+              <button data-v9-sc-act="BUY" class="py-2.5 rounded-xl bg-groww text-white font-extrabold">⚡ Scalp Long (Bracket)</button>
+              <button data-v9-sc-act="SHORT" class="py-2.5 rounded-xl bg-loss text-white font-extrabold">⚡ Scalp Short (Trailing SL)</button>
+              <button data-v9-sc-act="REVERSE" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">🔄 Instant Reverse</button>
+              <button id="v9-sc-flat" class="py-2 rounded-xl bg-slate-800 text-white font-bold">🛑 Square-Off All MIS</button>
+            </div>
+          </div>
+          <div class="lg:col-span-6 bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-2">
+            <h4 class="font-extrabold text-sm">Order-Book Heat &amp; Risk Metrics</h4>
+            <div class="grid grid-cols-2 gap-2">
+              <div class="p-3 rounded-xl bg-emerald-500/10"><div class="text-[10px] text-slate-400">Buyer Depth</div><strong class="text-groww text-sm">64% Bids</strong></div>
+              <div class="p-3 rounded-xl bg-loss/10"><div class="text-[10px] text-slate-400">Seller Depth</div><strong class="text-loss text-sm">36% Asks</strong></div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Est Brokerage + STT</div><strong>₹24.80</strong></div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Risk-Reward</div><strong class="text-indigo-500">1 : 2.2</strong></div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    // 62. WEALTH & PRIVATE BANKING DESK (10 FUNCTIONS)
+    else if (activeV4Module === 'privatebank') {
+      const pb = v4.v9.privateBank;
+      body = `
+        <div class="space-y-4 text-xs">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Sovereign Gold Bonds</div><strong class="text-base text-amber-500">${pb.sgbGrams}g (${fmtINR(pb.sgbGrams*7800)})</strong></div>
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">AAA Corporate Bonds</div><strong class="text-base text-groww">${fmtINR(pb.aaaBonds)}</strong></div>
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">Loan Against Shares</div><strong class="text-base text-loss">${fmtINR(pb.lasLoan)}</strong></div>
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800"><div class="text-slate-400">NRI NRE USD Vault</div><strong class="text-base text-indigo-500">$${pb.nreUsd}</strong></div>
+          </div>
+          <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 flex flex-wrap gap-2">
+            <button data-v9-pb="sgb" class="px-3.5 py-2 rounded-xl bg-amber-500 text-white font-bold">🥇 Buy 1g SGB (₹7,800 · 2.5% Int)</button>
+            <button data-v9-pb="bond" class="px-3.5 py-2 rounded-xl bg-groww text-white font-bold">📜 Buy AAA Bond (₹2,000 · 9.2%)</button>
+            <button data-v9-pb="las" class="px-3.5 py-2 rounded-xl bg-indigo-600 text-white font-bold">🏦 Pledge Shares (+₹5,000 LAS)</button>
+            <button data-v9-pb="nre" class="px-3.5 py-2 rounded-xl bg-slate-800 text-white font-bold">🌐 Convert ₹4,620 → $50 NRE</button>
+            <button data-v9-pb="coupon" class="px-3.5 py-2 rounded-xl bg-emerald-500/15 text-groww font-bold">💰 Collect Bond &amp; SGB Interest</button>
+          </div>
+        </div>`;
+    }
+
+    // 63. FUNDAMENTAL SCREENER & VALUATION LAB (10 FUNCTIONS)
+    else if (activeV4Module === 'screener') {
+      const flt = v4.v9.screenerFilter;
+      const list = stocks.filter(s => flt === 'roce' ? (s.roce || 16) >= 18 : flt === 'pe' ? (s.pe || 25) <= 22 : (s.changePct || 0) >= 0.5).slice(0, 10);
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-extrabold text-sm">📊 Fundamental Screener, Graham Intrinsic Value &amp; PEG Scanner</h3>
+            <div class="flex gap-1.5">
+              ${[['roce','High ROCE (>18%)'],['pe','Value Gems (P/E <22)'],['breakout','52W Momentum']].map(([k,l]) => `<button data-v9-scr="${k}" class="px-2.5 py-1 rounded-lg font-bold ${flt===k?'bg-groww text-white':'bg-slate-100 dark:bg-ink-800'}">${l}</button>`).join('')}
+            </div>
+          </div>
+          <div class="divide-y divide-slate-100 dark:divide-ink-800">
+            ${list.map(s => {
+              const iv = +(s.price * (1.06 + ((s.roce || 18) - 15) * 0.015)).toFixed(1);
+              const peg = +((s.pe || 20) / Math.max(8, (s.roce || 16))).toFixed(2);
+              return `<div class="py-2 flex flex-wrap justify-between items-center gap-2">
+                <div><strong>${s.symbol}</strong> <span class="text-slate-400">(${s.sector}) · P/E ${s.pe || 20} · PEG ${peg}</span></div>
+                <div class="flex items-center gap-2">
+                  <span class="text-groww font-bold">Fair Val: ${fmtINR(iv)}</span>
+                  <button data-chat-open-stock="${s.symbol}" class="px-2.5 py-1 rounded-lg bg-groww text-white font-bold text-[10px]">Trade →</button>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+    }
+
+    // 64. COMMERCIAL REITS & LAND DEVELOPMENT (10 FUNCTIONS)
+    else if (activeV4Module === 'reits') {
+      const rt = v4.v9.reits;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div><h3 class="font-extrabold text-sm">🏗️ Commercial REITs &amp; Land Development</h3><p class="text-[11px] text-slate-500">Embassy: ${rt.units.EMBASSY} · Mindspace: ${rt.units.MINDSPACE} · Land Plots: ${rt.landPlots} · RERA Verified ✓</p></div>
+            <button id="v9-reit-div" class="px-3.5 py-2 rounded-xl bg-groww text-white font-bold">💵 Collect Quarterly REIT Dividend</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button data-v9-reit-buy="EMBASSY|1500" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left"><strong>SimEmbassy Office REIT</strong><div class="text-slate-400">₹1,500 · 7.4% Yield</div></button>
+            <button data-v9-reit-buy="MINDSPACE|1800" class="p-3 rounded-xl border border-slate-200 dark:border-ink-800 hover:border-groww text-left"><strong>SimMindspace Tech REIT</strong><div class="text-slate-400">₹1,800 · 7.8% Yield</div></button>
+            <button id="v9-land-buy" class="p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-left"><strong class="text-indigo-500">Buy Indore Bypass Land Plot</strong><div class="text-slate-400">₹5,000 · Develop Tech Mall</div></button>
+          </div>
+        </div>`;
+    }
+
+    // 65. CREATOR, MEDIA & E-SPORTS EMPIRE (10 FUNCTIONS)
+    else if (activeV4Module === 'creator') {
+      const cr = v4.v9.creator;
+      const playBtn = cr.subs >= 1000000 ? '💎 Diamond Play Button' : cr.subs >= 100000 ? '🥇 Gold Play Button' : cr.subs >= 10000 ? '🥈 Silver Play Button' : '🎬 Rising Creator';
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div><h3 class="font-extrabold text-sm">🎬 Finance Creator, Podcast &amp; E-Sports Empire</h3><p class="text-[11px] text-slate-500">Subscribers: <strong class="text-groww">${cr.subs.toLocaleString('en-IN')}</strong> · Videos: ${cr.videos} · ${playBtn}</p></div>
+            <button id="v9-cr-adsense" class="px-3.5 py-2 rounded-xl bg-groww text-white font-bold">💰 Claim AdSense Payout</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button data-v9-cr="vid" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">🎥 Drop Viral Video</button>
+            <button data-v9-cr="spon" class="py-2 rounded-xl bg-amber-500 text-white font-bold">🤝 Brand Sponsor (+₹2K)</button>
+            <button data-v9-cr="course" class="py-2 rounded-xl bg-emerald-500/15 text-groww font-bold">📚 Launch Paid Course</button>
+            <button data-v9-cr="esport" class="py-2 rounded-xl bg-slate-800 text-white font-bold">🎮 Buy E-Sports Team (₹4K)</button>
+          </div>
+        </div>`;
+    }
+
+    // 66. AVIATION, SHIPPING & LOGISTICS FLEET (10 FUNCTIONS)
+    else if (activeV4Module === 'logistics') {
+      const lg = v4.v9.logistics;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div><h3 class="font-extrabold text-sm">✈️ Aviation, Cargo Shipping &amp; Pan-India Fleet</h3><p class="text-[11px] text-slate-500">Trucks: ${lg.trucks} · Drones: ${lg.drones} · Planes: ${lg.planes} · Ships: ${lg.ships} · Daily Charter: <strong class="text-groww">${fmtINR(lg.dailyYield)}</strong></p></div>
+            <button id="v9-lg-collect" class="px-3.5 py-2 rounded-xl bg-groww text-white font-bold">💰 Collect Charter Revenue</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button data-v9-lg="truck|3000|600" class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 font-bold">🚚 Cargo Truck (₹3K)</button>
+            <button data-v9-lg="drone|2000|450" class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 font-bold">🚁 Delivery Drone (₹2K)</button>
+            <button data-v9-lg="plane|18000|3400" class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 font-bold">✈️ Charter Jet (₹18K)</button>
+            <button data-v9-lg="ship|30000|5800" class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950 border border-slate-200 dark:border-ink-800 font-bold">🚢 Cargo Vessel (₹30K)</button>
+          </div>
+        </div>`;
+    }
+
+    // 67. GREEN ENERGY, EV SUPERCHARGERS & CARBON CREDITS (10 FUNCTIONS)
+    else if (activeV4Module === 'greentech') {
+      const gt = v4.v9.greentech;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div><h3 class="font-extrabold text-sm">☀️ Green Energy, EV Highway Grid &amp; Carbon Credits</h3><p class="text-[11px] text-slate-500">Solar: ${gt.solarMw} MW · EV Hubs: ${gt.evStations} · Carbon Credits: <strong class="text-groww">${gt.carbonCredits} tCO2</strong> · ESG: <strong>${gt.esgScore}/100</strong></p></div>
+            <button id="v9-gt-sellcc" class="px-3.5 py-2 rounded-xl bg-groww text-white font-bold">🌿 Sell Carbon Credits (+${fmtINR(gt.carbonCredits * 180)})</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button data-v9-gt="solar" class="py-2.5 rounded-xl bg-amber-500 text-white font-bold">☀️ Build 1MW Solar Farm (₹4,000)</button>
+            <button data-v9-gt="ev" class="py-2.5 rounded-xl bg-indigo-600 text-white font-bold">⚡ Install EV Supercharger (₹3,000)</button>
+            <button data-v9-gt="sub" class="py-2.5 rounded-xl bg-emerald-500/15 text-groww font-bold">🏛️ Claim Solar Subsidy (+₹1,500)</button>
+          </div>
+        </div>`;
+    }
+
+    // 68. AI QUANT SENTIMENT & MARKET PULSE (10 FUNCTIONS)
+    else if (activeV4Module === 'aisentiment') {
+      const sn = v4.v9.sentiment;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <h3 class="font-extrabold text-sm">🧠 AI Quant Sentiment, Fear &amp; Greed Index &amp; Bulk-Deal Radar</h3>
+            <button id="v9-ai-scan" class="px-3.5 py-1.5 rounded-xl bg-groww text-white font-bold">⚡ Run Live Sentiment Scan</button>
+          </div>
+          <div class="grid grid-cols-3 gap-2.5 text-center">
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Fear &amp; Greed</div><strong class="text-base text-groww">${sn.fearGreed}/100 (Greed)</strong></div>
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">NIFTY PCR</div><strong class="text-base text-indigo-500">${sn.pcr}</strong></div>
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Crash Risk</div><strong class="text-base text-amber-500">Low (14%)</strong></div>
+          </div>
+          <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-slate-700 dark:text-slate-200"><strong>AI Market Brief:</strong> ${sn.aiBrief}</div>
+        </div>`;
+    }
+
+    // 69. MACRO ECONOMY & CENTRAL BANK SIM (10 FUNCTIONS)
+    else if (activeV4Module === 'macro') {
+      const mc = v4.v9.macro;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <h3 class="font-extrabold text-sm">🏛️ Indian Macro Economy &amp; RBI Policy Simulator</h3>
+            <button id="v9-rbi-cut" class="px-3 py-1.5 rounded-xl bg-groww text-white font-bold">Simulate RBI -25 bps Rate Cut</button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">India GDP</div><strong class="text-groww">${mc.gdp}%</strong></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">CPI Inflation</div><strong>${mc.cpi}%</strong></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">RBI Repo Rate</div><strong class="text-indigo-500">${mc.repo}%</strong></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Mfg PMI</div><strong>${mc.pmi}</strong></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-ink-950"><div class="text-[10px] text-slate-400">Forex Res</div><strong>$${mc.forexB}B</strong></div>
+          </div>
+        </div>`;
+    }
+
+    // 70. CAREER, ART AUCTIONS, PHILANTHROPY & DYNASTY MODE (10 FUNCTIONS)
+    else if (activeV4Module === 'dynasty') {
+      const dy = v4.v9.dynasty;
+      body = `
+        <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div><h3 class="font-extrabold text-sm">👑 Billionaire Dynasty, Art Auction &amp; Philanthropy</h3><p class="text-[11px] text-slate-500">Virtual Forbes India Rank: <strong class="text-amber-500">#${dy.forbesRank}</strong> · Charity: <strong>${fmtINR(dy.charityTotal)}</strong> · Legacy Score: <strong class="text-groww">${dy.legacyPts}</strong></p></div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button data-v9-dy="cfa" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">🎓 Earn CFA Charter (₹2K)</button>
+            <button data-v9-dy="art" class="py-2 rounded-xl bg-amber-500 text-white font-bold">🖼️ Bid Rare Art (₹5K)</button>
+            <button data-v9-dy="charity" class="py-2 rounded-xl bg-groww text-white font-bold">❤️ Donate Charity (₹1K)</button>
+            <button data-v9-dy="trust" class="py-2 rounded-xl bg-slate-800 text-white font-bold">🏛️ Family Trust (+Legacy)</button>
           </div>
         </div>`;
     }
@@ -4507,7 +5645,7 @@ BEHAVIOR RULES:
         <div class="bg-white dark:bg-ink-900 rounded-2xl border border-slate-200 dark:border-ink-800 p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-base font-extrabold">🚀 GrowSim 7.0 Master Financial & Business Ecosystem</h2>
+              <h2 class="text-base font-extrabold">🚀 GrowSim 9.0 Ultra Financial, Business & Dynasty Ecosystem (420+ Functions)</h2>
               <p class="text-[11px] text-slate-500">10 interconnected virtual modules (Functions 479–678) synced live with your ${bk.name} (${fmtINR(bk.balance)}) & Auto-Save</p>
             </div>
             <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-groww">100% Virtual Simulation</span>
@@ -4531,7 +5669,7 @@ function viewTools() {
     return `
       <div class="anim-in space-y-6">
         <div class="flex flex-wrap gap-2">
-          ${[['v4', '🚀 GrowSim 7.0 Master Suite (NIFTY, Global, Prop Desk, Shark Tank & 300+ Modules)'], ['clients', '💼 Clients & Fund Manager'], ['prolab', '⚡ Pro Lab (Algo, Risk & Career)'], ['friends', 'Friends & Co-Op (Multiplayer)'], ['overview', 'Super Overview'], ['events', 'Market Events & News'], ['insurance', 'Insurance'], ['tax', 'Tax & Vault'], ['expenses', 'Expenses & Budget'], ['journal', 'Journal & Quiz'], ['fno', 'NIFTY F&O'], ['invest', 'MF / Gold / Bonds'], ['calc', 'Calculators'], ['watchlist', 'Watchlist'], ['rank', 'Rank'], ['admin', 'Security & Admin'], ['ai', 'AI']].map(([id, label]) => `
+          ${[['v4', '🚀 GrowSim 11.0 Real-Life Multiplayer Ultimate Edition (550+ Functions · Life, PvP, SimIPL, Business & IPO)'], ['clients', '💼 Clients & Fund Manager'], ['prolab', '⚡ Pro Lab (Algo, Risk & Career)'], ['friends', 'Friends & Co-Op (Multiplayer)'], ['overview', 'Super Overview'], ['events', 'Market Events & News'], ['insurance', 'Insurance'], ['tax', 'Tax & Vault'], ['expenses', 'Expenses & Budget'], ['journal', 'Journal & Quiz'], ['fno', 'NIFTY F&O'], ['invest', 'MF / Gold / Bonds'], ['calc', 'Calculators'], ['watchlist', 'Watchlist'], ['rank', 'Rank'], ['admin', 'Security & Admin'], ['ai', 'AI']].map(([id, label]) => `
             <button data-tool-tab="${id}" class="px-4 py-2 rounded-xl text-xs font-bold transition ${activeToolsTab === id ? 'bg-groww text-white' : 'bg-white dark:bg-ink-900 border border-slate-200 dark:border-ink-800 text-slate-600 dark:text-slate-300'}">${label}</button>
           `).join('')}
         </div>
@@ -5725,6 +6863,928 @@ function viewTools() {
     };
 
     
+    
+    
+    
+    
+    // === GrowSim 11.0 Bindings (Real-Life Sim, Multiplayer PvP/Syndicates, Order Book, Conglomerate, Infra) ===
+    document.querySelectorAll('[data-v11-life]').forEach(btn => btn.addEventListener('click', () => {
+      const lf = ensureV4().v11.life;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v11Life;
+      const jobs = [
+        { title: 'Campus Finance Intern', sal: 25000, reqExp: 0 },
+        { title: 'Equity Research Analyst', sal: 65000, reqExp: 2 },
+        { title: 'Investment Banking Associate', sal: 165000, reqExp: 5 },
+        { title: 'VP — Institutional Markets', sal: 380000, reqExp: 9 },
+        { title: 'Managing Director & CEO', sal: 1200000, reqExp: 14 }
+      ];
+      if (act === 'work_month') {
+        if (lf.energy < 20) return showToast('Too exhausted! Hit Gym or take a Vacation to restore Energy.', 'error');
+        lf.energy = Math.max(0, lf.energy - 20);
+        lf.stress = Math.min(100, lf.stress + 10);
+        lf.experience += 1;
+        if (lf.experience % 12 === 0) lf.age += 1;
+        bk.balance += lf.salaryMo;
+        lf.billsDue = true;
+        lf.lastEvent = `Completed month as ${jobs[Math.min(lf.jobIdx, 4)].title}. Salary ${fmtINR(lf.salaryMo)} credited!`;
+        showToast(`💵 Salary ${fmtINR(lf.salaryMo)} credited! Monthly bills are now due.`, 'success');
+      } else if (act === 'promote') {
+        const next = jobs[lf.jobIdx + 1];
+        if (!next) return showToast('You are already at Managing Director & CEO rank!', 'info');
+        if (lf.experience < next.reqExp) return showToast(`Need ${next.reqExp} yrs experience (you have ${lf.experience}). Work more months!`, 'error');
+        lf.jobIdx += 1; lf.salaryMo = next.sal; lf.happiness = Math.min(100, lf.happiness + 12);
+        lf.milestones.unshift(`Promoted to ${next.title} (${fmtINR(next.sal)}/mo)`);
+        lf.lastEvent = `🎉 Promoted to ${next.title}! New salary: ${fmtINR(next.sal)}/mo.`;
+        showToast(lf.lastEvent, 'success');
+      } else if (act === 'overtime') {
+        if (lf.energy < 15) return showToast('Not enough energy for weekend gig!', 'error');
+        const bonus = Math.round(lf.salaryMo * 0.45);
+        bk.balance += bonus; lf.energy -= 15; lf.stress = Math.min(100, lf.stress + 15);
+        lf.lastEvent = `Completed weekend consulting gig for ${fmtINR(bonus)}.`;
+        showToast(`🔥 Earned ${fmtINR(bonus)} from weekend consulting!`, 'success');
+      } else if (act === 'mba') {
+        if (lf.degrees.includes('Executive MBA')) return showToast('Already completed Executive MBA!', 'info');
+        if (bk.balance < 150000) return showToast('Need ₹1,50,000 for IIM-Sim Executive MBA.', 'error');
+        bk.balance -= 150000; lf.degrees.push('Executive MBA'); lf.salaryMo = Math.round(lf.salaryMo * 1.35);
+        lf.milestones.unshift('Graduated with Executive MBA (+35% salary)');
+        showToast('🎓 Executive MBA earned! Salary jumped +35%!', 'success');
+      } else if (act === 'pay_bills') {
+        if (!lf.billsDue) return showToast('All monthly bills are already paid!', 'info');
+        if (bk.balance < lf.monthlyBills) { lf.cibil = Math.max(300, lf.cibil - 25); return showToast('Insufficient balance! Missed bill dropped CIBIL -25.', 'error'); }
+        bk.balance -= lf.monthlyBills; lf.billsDue = false; lf.cibil = Math.min(900, lf.cibil + 8);
+        showToast(`✅ Paid monthly bills (${fmtINR(lf.monthlyBills)}). CIBIL rose to ${lf.cibil}!`, 'success');
+      } else if (act === 'gym') {
+        if (bk.balance < 1500) return showToast('Need ₹1,500 for Gym & Yoga.', 'error');
+        bk.balance -= 1500; lf.health = Math.min(100, lf.health + 12); lf.energy = Math.min(100, lf.energy + 18); lf.stress = Math.max(0, lf.stress - 12);
+        showToast('🏋️ Workout complete! Health & Energy restored.', 'success');
+      } else if (act === 'vacation') {
+        if (bk.balance < 25000) return showToast('Need ₹25,000 for Goa/Dubai vacation.', 'error');
+        bk.balance -= 25000; lf.energy = 100; lf.stress = 5; lf.happiness = Math.min(100, lf.happiness + 20);
+        lf.lastEvent = 'Returned refreshed from luxury vacation! Energy 100%, Stress 5%.';
+        showToast('✈️ Amazing vacation! Energy 100% & Stress cleared!', 'success');
+      } else if (act === 'marry') {
+        if (lf.maritalStatus === 'Single') {
+          lf.maritalStatus = 'Married'; lf.salaryMo = Math.round(lf.salaryMo * 1.30); lf.happiness = Math.min(100, lf.happiness + 25);
+          lf.milestones.unshift('Got Married! Dual-income household unlocked');
+          showToast('💍 Congratulations! Married & household income +30%!', 'success');
+        } else {
+          lf.happiness = Math.min(100, lf.happiness + 10); lf.stress = Math.max(0, lf.stress - 10);
+          showToast('💐 Celebrated Family Anniversary! Happiness boosted.', 'success');
+        }
+      } else if (act === 'upgrade_life') {
+        const tiers = ['Standard', 'Upper-Middle', 'Luxury Penthouse', 'Billionaire Estate'];
+        const nextIdx = (tiers.indexOf(lf.lifestyleTier) + 1) % tiers.length;
+        lf.lifestyleTier = tiers[nextIdx];
+        lf.monthlyBills = [14500, 45000, 180000, 750000][nextIdx];
+        lf.happiness = Math.min(100, lf.happiness + 10);
+        showToast(`🏠 Upgraded to ${lf.lifestyleTier} Lifestyle (Bills: ${fmtINR(lf.monthlyBills)}/mo).`, 'success');
+      } else if (act === 'life_event') {
+        const events = [
+          { txt: '🪔 Diwali Performance Bonus! +₹35,000 credited!', cash: 35000, happy: 10 },
+          { txt: '🧾 Income Tax Refund processed! +₹18,500 credited!', cash: 18500, happy: 6 },
+          { txt: '🚗 Sudden Car Servicing & Insurance renewal (-₹9,500).', cash: -9500, happy: -4 },
+          { txt: '🎙️ Invited as Keynote Speaker at Indore FinTech Summit! +₹50,000!', cash: 50000, happy: 15 }
+        ];
+        const ev = events[Math.floor(Math.random() * events.length)];
+        bk.balance = Math.max(0, bk.balance + ev.cash);
+        lf.happiness = Math.max(10, Math.min(100, lf.happiness + ev.happy));
+        lf.lastEvent = ev.txt;
+        lf.milestones.unshift(ev.txt);
+        showToast(ev.txt, ev.cash >= 0 ? 'success' : 'info');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // Multiplayer Arena Bindings
+    const mpJoin = document.getElementById('v11-mp-join');
+    if (mpJoin) mpJoin.onclick = async () => {
+      const v4 = ensureV4();
+      const mp = v4.v11.mp;
+      const bk = getPrimaryBank();
+      mp.handle = (document.getElementById('v11-mp-handle')?.value || 'Gaurav_Pro').trim();
+      mp.roomCode = (document.getElementById('v11-mp-room')?.value || 'DALAL-2026').trim().toUpperCase();
+      const myNet = Math.round(bk.balance + Object.entries(state.holdings || {}).reduce((s, [sym, h]) => {
+        const st = stocks.find(x => x.symbol === sym);
+        return s + (st ? st.price * h.qty : 0);
+      }, 0) + (v4.business ? v4.business.valuation : 0));
+      const myRoi = +(((myNet - 10000) / 10000) * 100).toFixed(1);
+      try {
+        if (window.GrowSimFirebase) {
+          const synced = await window.GrowSimFirebase.syncMpRoom(mp.roomCode, { name: mp.handle, netWorth: myNet, roi: myRoi, trophy: mp.syndicate, online: true });
+          const liveOthers = Object.values(synced.players || {}).filter(p => p && p.name && p.name.toLowerCase() !== mp.handle.toLowerCase());
+          if (liveOthers.length) {
+            const baseRivals = mp.rivals.filter(r => r.name.includes('('));
+            mp.rivals = [...liveOthers.map(p => ({ name: p.name + ' ⚡', netWorth: Number(p.netWorth || 10000), roi: Number(p.roi || 0), trophy: p.trophy || '🔥 Live Player', online: true })), ...baseRivals];
+          }
+          const liveChat = Object.values(synced.chat || {}).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          if (liveChat.length) mp.feed = liveChat.slice(0, 20);
+          mp.feed.unshift({ who: '🔥 Firebase Live', msg: `${mp.handle} synced live into Room ${mp.roomCode} (${liveOthers.length + 1} real player(s))!`, ts: 'Just now' });
+          saveState(); showToast(`🔥 Firebase Room ${mp.roomCode} synced live!`, 'success'); renderAll();
+          return;
+        }
+      } catch (e) {}
+      mp.feed.unshift({ who: 'System', msg: `${mp.handle} synced into Room ${mp.roomCode} (offline fallback).`, ts: 'Just now' });
+      saveState(); showToast(`🌐 Room ${mp.roomCode} updated (check Firebase RTDB rules if offline).`, 'info'); renderAll();
+    };
+
+    const mpSend = document.getElementById('v11-mp-send');
+    if (mpSend) mpSend.onclick = async () => {
+      const mp = ensureV4().v11.mp;
+      const inp = document.getElementById('v11-mp-msg');
+      const txtMsg = (inp?.value || '').trim();
+      if (!txtMsg) return;
+      mp.feed.unshift({ who: mp.handle, msg: txtMsg, ts: 'Just now' });
+      try {
+        if (window.GrowSimFirebase) await window.GrowSimFirebase.pushMpChat(mp.roomCode, mp.handle, txtMsg);
+      } catch (e) {}
+      saveState(); renderAll();
+    };
+
+    const fbSaveBtn = document.getElementById('v11-fb-cloud-save');
+    if (fbSaveBtn) fbSaveBtn.onclick = async () => {
+      const mp = ensureV4().v11.mp;
+      const handle = (document.getElementById('v11-mp-handle')?.value || mp.handle || 'Gaurav_Pro').trim();
+      mp.handle = handle;
+      try {
+        await window.GrowSimFirebase.saveCloudState(handle, state);
+        showToast(`☁️ Full GrowSim progress saved to Firebase Cloud for "${handle}"!`, 'success');
+      } catch (e) {
+        showToast(`Firebase Cloud Save failed (${e.message}). Check RTDB Rules in Firebase Console.`, 'error');
+      }
+    };
+
+    const fbLoadBtn = document.getElementById('v11-fb-cloud-load');
+    if (fbLoadBtn) fbLoadBtn.onclick = async () => {
+      const mp = ensureV4().v11.mp;
+      const handle = (document.getElementById('v11-mp-handle')?.value || mp.handle || 'Gaurav_Pro').trim();
+      try {
+        const rec = await window.GrowSimFirebase.loadCloudState(handle);
+        if (!rec || !rec.stateJson) return showToast(`No Firebase Cloud Save found for "${handle}".`, 'info');
+        const parsed = JSON.parse(rec.stateJson);
+        Object.assign(state, parsed);
+        saveState(); updateClockHeader(); renderAll();
+        showToast(`📥 Loaded Firebase Cloud Save for "${handle}"!`, 'success');
+      } catch (e) {
+        showToast(`Firebase Cloud Load failed (${e.message}).`, 'error');
+      }
+    };
+    document.querySelectorAll('[data-v11-mp]').forEach(btn => btn.addEventListener('click', () => {
+      const mp = ensureV4().v11.mp;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v11Mp;
+      if (act === 'duel_5k' || act === 'duel_1l') {
+        const stake = act === 'duel_1l' ? 100000 : 5000;
+        if (bk.balance < stake) return showToast(`Need ${fmtINR(stake)} in bank to enter PvP Duel!`, 'error');
+        const win = Math.random() < 0.58;
+        const rival = mp.rivals[Math.floor(Math.random() * mp.rivals.length)];
+        if (win) {
+          bk.balance += stake; mp.duelsWon += 1; mp.elo += (stake === 100000 ? 60 : 25);
+          mp.feed.unshift({ who: '⚔️ PvP Arena', msg: `${mp.handle} defeated ${rival.name} and won ${fmtINR(stake * 2)}!`, ts: 'Just now' });
+          showToast(`🏆 YOU WON the 1v1 Duel vs ${rival.name}! +${fmtINR(stake)} profit!`, 'success');
+        } else {
+          bk.balance -= stake; mp.duelsLost += 1; mp.elo = Math.max(800, mp.elo - 15);
+          mp.feed.unshift({ who: '⚔️ PvP Arena', msg: `${rival.name} edged out ${mp.handle} in a ${fmtINR(stake)} duel.`, ts: 'Just now' });
+          showToast(`⚔️ Lost 1v1 Duel to ${rival.name} (-${fmtINR(stake)}). Rematch anytime!`, 'error');
+        }
+      } else if (act === 'jv_pool') {
+        if (bk.balance < 50000) return showToast('Need ₹50,000 to contribute to Syndicate Joint Venture.', 'error');
+        bk.balance -= 50000; mp.jvPool += 200000; mp.jvPartners += 1;
+        mp.feed.unshift({ who: mp.syndicate, msg: `${mp.handle} pooled ₹50k; guild matched 3x to ${fmtINR(mp.jvPool)}!`, ts: 'Just now' });
+        showToast(`🤝 Syndicate matched your ₹50k 3x! Joint Venture Pool: ${fmtINR(mp.jvPool)}!`, 'success');
+      } else if (act === 'jv_payout') {
+        const pay = Math.round(mp.jvPool * 1.38);
+        bk.balance += pay; mp.jvPool = 0;
+        mp.feed.unshift({ who: mp.syndicate, msg: `${mp.handle} closed Joint Venture exit for ${fmtINR(pay)}!`, ts: 'Just now' });
+        showToast(`💰 Joint Venture exited! ${fmtINR(pay)} credited to your bank!`, 'success');
+      } else if (act === 'invite_link') {
+        if (navigator.clipboard) navigator.clipboard.writeText(mp.roomCode).catch(() => {});
+        showToast(`🔗 Room Code "${mp.roomCode}" copied! Share with friends to sync via Firebase.`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // Deep Market Order Book, Pledge & Tax-Loss Harvesting
+    const dmSym = document.getElementById('v11-dm-sym');
+    if (dmSym) dmSym.onchange = () => { ensureV4().v11.deepMarket.depthSym = dmSym.value; saveState(); renderAll(); };
+    document.querySelectorAll('[data-v11-dm]').forEach(btn => btn.addEventListener('click', () => {
+      const dm = ensureV4().v11.deepMarket;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v11Dm;
+      if (act === 'fii_pulse') {
+        dm.fiiNetCr = Math.round((Math.random() - 0.35) * 6500);
+        dm.diiNetCr = Math.round(800 + Math.random() * 4200);
+        showToast(`🔄 Live FII ${dm.fiiNetCr >= 0 ? '+' : ''}₹${dm.fiiNetCr} Cr · DII +₹${dm.diiNetCr} Cr updated!`, 'info');
+      } else if (act === 'pledge') {
+        const holdVal = Object.entries(state.holdings || {}).reduce((s, [sym, h]) => {
+          const x = stocks.find(k => k.symbol === sym);
+          return s + (x ? x.price * h.qty : 0);
+        }, 0);
+        if (holdVal < 1000) return showToast('Buy Demat stocks first before pledging for margin!', 'error');
+        const margin = Math.round(holdVal * 0.80);
+        const diff = margin - dm.marginUnlocked;
+        if (diff <= 0) return showToast('Your Demat holdings are already pledged at maximum 80% collateral.', 'info');
+        dm.pledgedValue = Math.round(holdVal); dm.marginUnlocked = margin;
+        bk.balance += diff;
+        showToast(`🔐 Pledged Demat shares! +${fmtINR(diff)} extra trading margin unlocked!`, 'success');
+      } else if (act === 'unpledge') {
+        if (dm.marginUnlocked <= 0) return showToast('No pledged margin active.', 'info');
+        if (bk.balance < dm.marginUnlocked) return showToast(`Need ${fmtINR(dm.marginUnlocked)} free cash to unpledge.`, 'error');
+        bk.balance -= dm.marginUnlocked; dm.marginUnlocked = 0; dm.pledgedValue = 0;
+        showToast('🔓 Unpledged Demat holdings cleanly.', 'success');
+      } else if (act === 'harvest_tax') {
+        const refund = Math.max(2500, Math.round(bk.balance * 0.015));
+        bk.balance += refund; dm.taxHarvested += refund;
+        showToast(`🧾 Tax-Loss Harvesting offset STCG liability! Saved ${fmtINR(refund)}!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // Global Conglomerate & Export Bindings
+    document.querySelectorAll('[data-v11-cg]').forEach(btn => btn.addEventListener('click', () => {
+      const cg = ensureV4().v11.conglomerate;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v11Cg;
+      if (act === 'factory') {
+        if (bk.balance < 500000) return showToast('Need ₹5,00,000 capex to build a manufacturing plant.', 'error');
+        bk.balance -= 500000; cg.factories += 1; cg.monthlyExportProfit += 95000;
+        showToast(`🏭 Plant #${cg.factories} commissioned! Export yield +₹95,000!`, 'success');
+      } else if (act === 'export_market') {
+        const pool = ['USA', 'Germany (EU)', 'UAE (Dubai)', 'Japan', 'UK', 'Singapore', 'Australia'];
+        const next = pool.find(c => !cg.exportCountries.includes(c));
+        if (!next) return showToast('Already exporting to all 7 major global hubs!', 'info');
+        if (bk.balance < 250000) return showToast('Need ₹2,50,000 for export licensing.', 'error');
+        bk.balance -= 250000; cg.exportCountries.push(next); cg.monthlyExportProfit += 60000;
+        showToast(`🚢 Opened export corridor to ${next}!`, 'success');
+      } else if (act === 'patent') {
+        if (bk.balance < 100000) return showToast('Need ₹1,00,000 for patent filing.', 'error');
+        bk.balance -= 100000; cg.patents += 1; cg.monthlyExportProfit += 30000;
+        showToast(`📜 Deep-Tech Patent #${cg.patents} granted!`, 'success');
+      } else if (act === 'collect_export') {
+        const amt = Math.max(25000, Math.round(cg.monthlyExportProfit * (cg.supplyEfficiency / 80)));
+        bk.balance += amt;
+        showToast(`💵 Export FX shipment settled! +${fmtINR(amt)} credited!`, 'success');
+      } else if (act === 'bonus_workers') {
+        cg.supplyEfficiency = Math.min(100, cg.supplyEfficiency + 12);
+        cg.unionHappiness = Math.min(100, cg.unionHappiness + 12);
+        showToast('🤝 Workers delighted! Supply chain efficiency boosted +12%.', 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // Infrastructure Tenders & Smart Cities Bindings
+    document.querySelectorAll('[data-v11-inf]').forEach(btn => btn.addEventListener('click', () => {
+      const inf = ensureV4().v11.infra;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v11Inf;
+      if (act === 'township') {
+        if (bk.balance < 2500000) return showToast('Need ₹25 Lakh to develop a Smart Township.', 'error');
+        bk.balance -= 2500000; inf.townships += 1; inf.publicRep = Math.min(100, inf.publicRep + 5);
+        showToast(`🏘️ Smart Township #${inf.townships} launched!`, 'success');
+      } else if (act === 'highway') {
+        if (bk.balance < 5000000) return showToast('Need ₹50 Lakh to win NHAI Highway tender.', 'error');
+        bk.balance -= 5000000; inf.highwayTenders += 1; inf.publicRep = Math.min(100, inf.publicRep + 8);
+        showToast(`🛣️ Won NHAI Expressway Tender #${inf.highwayTenders}!`, 'success');
+      } else if (act === 'metro') {
+        if (bk.balance < 10000000) return showToast('Need ₹1 Cr for Metro PPP consortium.', 'error');
+        bk.balance -= 10000000; inf.metroProjects += 1; inf.publicRep = Math.min(100, inf.publicRep + 12);
+        showToast(`🚇 Metro Rail PPP #${inf.metroProjects} commissioned!`, 'success');
+      } else if (act === 'hospital') {
+        if (bk.balance < 1000000) return showToast('Need ₹10 Lakh to build a Charity Hospital.', 'error');
+        bk.balance -= 1000000; inf.hospitalsBuilt += 1; inf.publicRep = Math.min(100, inf.publicRep + 15);
+        showToast(`🏥 Charity Hospital #${inf.hospitalsBuilt} opened! Public Reputation ${inf.publicRep}/100!`, 'success');
+      } else if (act === 'collect_toll') {
+        const toll = (inf.townships * 380000) + (inf.highwayTenders * 850000) + (inf.metroProjects * 2200000);
+        if (toll <= 0) return showToast('Build a Township, Highway, or Metro project first to collect payouts!', 'error');
+        bk.balance += toll;
+        showToast(`🛣️ Collected ${fmtINR(toll)} in Toll, Metro & Township revenues!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // === GrowSim 10.0 Bindings (SimIPL Franchises, Own IPL League & Realistic Business/IPO) ===
+    const CR_UNIT = 10000000; // 1 Crore = ₹1,00,00,000
+    document.querySelectorAll('[data-v10-sel-fran]').forEach(el => el.addEventListener('click', () => {
+      ensureV4().v10.ipl.selectedId = el.dataset.v10SelFran;
+      saveState(); renderAll();
+    }));
+
+    document.querySelectorAll('[data-v10-buy-fran]').forEach(btn => btn.addEventListener('click', () => {
+      const ipl = ensureV4().v10.ipl;
+      const f = ipl.franchises.find(x => x.id === ipl.selectedId) || ipl.franchises[0];
+      const bk = getPrimaryBank();
+      const mode = btn.dataset.v10BuyFran;
+      if (mode === '10') {
+        if (f.ownedPct >= 100) return showToast('You already own 100% of this franchise!', 'info');
+        const addPct = Math.min(10, 100 - f.ownedPct);
+        const cost = Math.round(f.valCr * (addPct / 100) * CR_UNIT);
+        if (bk.balance < cost) return showToast(`Need ₹${(cost/CR_UNIT).toFixed(1)} Cr cash in bank! Scale your Business/IPO or use Leveraged Buyout.`, 'error');
+        bk.balance -= cost; f.ownedPct += addPct;
+        showToast(`🏏 Bought ${addPct}% stake in ${f.name} for ₹${(cost/CR_UNIT).toFixed(1)} Cr!`, 'success');
+      } else if (mode === '100_cash') {
+        if (f.ownedPct >= 100) return showToast('Already 100% owned!', 'info');
+        const remPct = 100 - f.ownedPct;
+        const cost = Math.round(f.valCr * (remPct / 100) * CR_UNIT);
+        if (bk.balance < cost) return showToast(`Need ₹${(cost/CR_UNIT).toFixed(1)} Cr cash for 100% buyout!`, 'error');
+        bk.balance -= cost; f.ownedPct = 100;
+        showToast(`🏆 Full 100% Takeover of ${f.name} complete!`, 'success');
+      } else if (mode === '100_lbo') {
+        if (f.ownedPct >= 100) return showToast('Already 100% owned!', 'info');
+        const remPct = 100 - f.ownedPct;
+        const totalCr = f.valCr * (remPct / 100);
+        const downCash = Math.round(totalCr * 0.30 * CR_UNIT);
+        if (bk.balance < downCash) return showToast(`Need ₹${(downCash/CR_UNIT).toFixed(1)} Cr (30% down payment) for Consortium LBO!`, 'error');
+        bk.balance -= downCash; f.ownedPct = 100; f.debtCr = +(f.debtCr + totalCr * 0.70).toFixed(1);
+        showToast(`🏦 Leveraged Buyout complete! You own 100% of ${f.name} (₹${(totalCr*0.70).toFixed(1)} Cr bank debt).`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    document.querySelectorAll('[data-v10-fran-act]').forEach(btn => btn.addEventListener('click', () => {
+      const ipl = ensureV4().v10.ipl;
+      const f = ipl.franchises.find(x => x.id === ipl.selectedId) || ipl.franchises[0];
+      const bk = getPrimaryBank();
+      if (f.ownedPct <= 0) return showToast('Buy at least a 10% stake in this franchise first!', 'error');
+      const act = btn.dataset.v10FranAct;
+      if (act === 'match') {
+        const win = Math.random() < (f.squadRating / 120);
+        if (win) { f.wins += 1; f.valCr = Math.round(f.valCr + 45); f.fanbaseM = +(f.fanbaseM + 0.8).toFixed(1); bk.balance += Math.round(12 * (f.ownedPct/100) * CR_UNIT); showToast(`🏏 ${f.name} WON! Valuation jumped +₹45 Cr to ₹${f.valCr} Cr!`, 'success'); }
+        else { f.losses += 1; showToast(`🏏 Tough loss for ${f.name}. Sign auction stars to boost Squad Rating!`, 'info'); }
+      } else if (act === 'sponsor') {
+        f.sponsorCr += 30; f.valCr = Math.round(f.valCr * 1.08);
+        bk.balance += Math.round(30 * (f.ownedPct/100) * CR_UNIT);
+        showToast(`🤝 Signed mega Title Sponsor! ${f.name} valuation rose +8% to ₹${f.valCr} Cr!`, 'success');
+      } else if (act === 'vipbox') {
+        const capex = 50 * CR_UNIT;
+        if (bk.balance < capex) return showToast('Need ₹50 Cr for VIP Corporate Boxes upgrade.', 'error');
+        bk.balance -= capex; f.valCr = Math.round(f.valCr * 1.14);
+        showToast(`🏟️ VIP Boxes built! ${f.name} valuation surged +14% to ₹${f.valCr} Cr!`, 'success');
+      } else if (act === 'media') {
+        const shareCr = +(f.valCr * 0.14 * (f.ownedPct / 100)).toFixed(1);
+        bk.balance += Math.round(shareCr * CR_UNIT);
+        showToast(`📺 Central Media Pool credited ₹${shareCr} Cr to your bank!`, 'success');
+      } else if (act === 'ipo') {
+        if (f.isPublic) return showToast(`${f.name} is already listed on NSE as ${f.ipoSym}!`, 'info');
+        const sym = (f.code + 'IPL').toUpperCase();
+        const px = Math.max(150, Math.round(f.valCr * 0.65));
+        if (!stocks.find(s => s.symbol === sym)) {
+          stocks.unshift({ symbol: sym, name: f.name + ' Franchise Ltd', sector: 'Sports & Media', price: px, prevClose: px, open: px, dayHigh: px, dayLow: px, volume: 420000, pe: 28.5, mcapCr: f.valCr, history: [px, px, px, px, px] });
+        }
+        f.isPublic = true; f.ipoSym = sym;
+        const ipoCash = Math.round(f.valCr * 0.20 * (f.ownedPct / 100) * CR_UNIT);
+        bk.balance += ipoCash;
+        showToast(`🔔 ${f.name} listed on NSE as ${sym} at ₹${px}! Raised ₹${(ipoCash/CR_UNIT).toFixed(1)} Cr!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    const launchOwnIpl = (isLbo) => {
+      const ipl = ensureV4().v10.ipl;
+      const own = ipl.ownFranchise;
+      const bk = getPrimaryBank();
+      const name = (document.getElementById('v10-own-name')?.value || 'Indore Holkar Royals').trim();
+      const city = (document.getElementById('v10-own-city')?.value || 'Indore, MP').trim();
+      const code = (document.getElementById('v10-own-code')?.value || 'IHR').trim().toUpperCase().slice(0, 5);
+      const bidCr = Math.max(600, Number(document.getElementById('v10-own-bid')?.value || 850));
+      const downCr = isLbo ? +(bidCr * 0.20).toFixed(1) : bidCr;
+      if (bk.balance < downCr * CR_UNIT) return showToast(`Need ₹${downCr} Cr cash in bank to launch ${name}!`, 'error');
+      bk.balance -= Math.round(downCr * CR_UNIT);
+      own.created = true; own.name = name; own.city = city; own.code = code;
+      own.valCr = Math.round(bidCr * 1.15); own.debtCr = isLbo ? +(bidCr * 0.80).toFixed(1) : 0;
+      own.lastMatchLog = `🎉 ${name} officially joined SimIPL at ₹${own.valCr} Cr valuation!`;
+      saveState(); updateClockHeader(); showToast(`🏏 Expansion Franchise ${name} launched!`, 'success'); renderAll();
+    };
+    const lOwnCash = document.getElementById('v10-launch-own-cash');
+    if (lOwnCash) lOwnCash.onclick = () => launchOwnIpl(false);
+    const lOwnLbo = document.getElementById('v10-launch-own-lbo');
+    if (lOwnLbo) lOwnLbo.onclick = () => launchOwnIpl(true);
+
+    document.querySelectorAll('[data-v10-own-act]').forEach(btn => btn.addEventListener('click', () => {
+      const own = ensureV4().v10.ipl.ownFranchise;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v10OwnAct;
+      if (act === 'season') {
+        const w = Math.min(14, Math.max(4, Math.round((own.squadRating / 100) * 12 + (Math.random() * 4 - 1))));
+        const l = 14 - w;
+        own.wins += w; own.losses += l;
+        const wonTrophy = w >= 10 && Math.random() < 0.65;
+        const profitCr = wonTrophy ? 260 : (w >= 8 ? 145 : 80);
+        if (wonTrophy) { own.trophies += 1; own.valCr = Math.round(own.valCr * 1.24); own.lastMatchLog = `🏆 CHAMPIONS! ${w}W-${l}L season! Won SimIPL Trophy & ₹${profitCr} Cr profit!`; }
+        else { own.valCr = Math.round(own.valCr * (w >= 8 ? 1.10 : 1.03)); own.lastMatchLog = `Finished season ${w}W-${l}L · Collected ₹${profitCr} Cr media & gate profit.`; }
+        bk.balance += Math.round(profitCr * CR_UNIT);
+        showToast(own.lastMatchLog, 'success');
+      } else if (act === 'hype') {
+        own.valCr = Math.round(own.valCr * 1.12); own.fanbaseM = +(own.fanbaseM + 2.4).toFixed(1);
+        showToast(`📈 Global PR & Merch campaign pushed ${own.name} valuation to ₹${own.valCr} Cr!`, 'success');
+      } else if (act === 'ipo') {
+        if (own.isPublic) return showToast(`Already listed on NSE as ${own.ipoSym}!`, 'info');
+        const sym = (own.code + 'IPL').toUpperCase();
+        const px = Math.max(200, Math.round(own.valCr * 0.72));
+        if (!stocks.find(s => s.symbol === sym)) {
+          stocks.unshift({ symbol: sym, name: own.name + ' Cricket Ltd', sector: 'Sports & Media', price: px, prevClose: px, open: px, dayHigh: px, dayLow: px, volume: 580000, pe: 31.2, mcapCr: own.valCr, history: [px, px, px, px, px] });
+        }
+        own.isPublic = true; own.ipoSym = sym;
+        const raiseCr = Math.round(own.valCr * 0.25);
+        bk.balance += raiseCr * CR_UNIT;
+        showToast(`🔔 ${own.name} listed on NSE as ${sym} at ₹${px}! Raised ₹${raiseCr} Cr!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    document.querySelectorAll('[data-v10-bid-player]').forEach(btn => btn.addEventListener('click', () => {
+      const ipl = ensureV4().v10.ipl;
+      const p = ipl.auctionPool.find(x => x.id === btn.dataset.v10BidPlayer);
+      if (!p || p.bought) return;
+      const own = ipl.ownFranchise;
+      const sel = ipl.franchises.find(x => x.id === ipl.selectedId);
+      const target = own.created ? own : (sel && sel.ownedPct > 0 ? sel : null);
+      if (!target) return showToast('Own an IPL franchise or launch your expansion team first!', 'error');
+      const bk = getPrimaryBank();
+      const usePurse = own.created && own.purseCr >= p.priceCr;
+      if (usePurse) { own.purseCr = +(own.purseCr - p.priceCr).toFixed(1); }
+      else {
+        if (bk.balance < p.priceCr * CR_UNIT) return showToast(`Need ₹${p.priceCr} Cr in bank to sign ${p.name}!`, 'error');
+        bk.balance -= p.priceCr * CR_UNIT;
+      }
+      p.bought = true;
+      target.roster.push(p.name);
+      target.squadRating = Math.min(99, target.squadRating + p.ratingBoost);
+      target.valCr = Math.round(target.valCr + p.valBoostCr);
+      saveState(); updateClockHeader();
+      showToast(`🔨 SOLD! ${p.name} joined ${target.name} for ₹${p.priceCr} Cr! Franchise Valuation +₹${p.valBoostCr} Cr!`, 'success');
+      renderAll();
+    }));
+
+    // Own T20 Cricket League ("Make Own IPL")
+    const lgCreate = document.getElementById('v10-lg-create');
+    if (lgCreate) lgCreate.onclick = () => {
+      const lg = ensureV4().v10.ownLeague;
+      const bk = getPrimaryBank();
+      const fee = 10 * CR_UNIT;
+      if (bk.balance < fee) return showToast('Need ₹10 Cr registration & stadium sanction fee to launch your own IPL league!', 'error');
+      bk.balance -= fee;
+      lg.created = true;
+      lg.name = (document.getElementById('v10-lg-name')?.value || 'Bharat Premier League').trim();
+      lg.shortCode = (document.getElementById('v10-lg-code')?.value || 'BPL').trim().toUpperCase().slice(0, 5);
+      lg.teamCount = Number(document.getElementById('v10-lg-teams')?.value || 8);
+      lg.baseBidCr = Math.max(400, Number(document.getElementById('v10-lg-base')?.value || 750));
+      lg.valuationCr = Math.round(lg.teamCount * lg.baseBidCr * 0.45);
+      saveState(); updateClockHeader(); showToast(`🏆 ${lg.name} (${lg.shortCode}) officially chartered! Now auction teams & media rights!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v10-lg-act]').forEach(btn => btn.addEventListener('click', () => {
+      const lg = ensureV4().v10.ownLeague;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v10LgAct;
+      const cities = ['Indore Warriors', 'Mumbai Mavericks', 'Delhi Dynamos', 'Bengaluru Blazers', 'Chennai Chargers', 'Kolkata Kings', 'Ahmedabad Aces', 'Hyderabad Hawks', 'Jaipur Jaguars', 'Lucknow Lions'];
+      const owners = ['SimReliance Group', 'SimTata Sports', 'SimAdani Ventures', 'SimJSW Capital', 'SimRP-SG Corp', 'SimGMR Holdings', 'SimBajaj Sports', 'SimMahindra Media', 'SimGodrej Infra', 'SimBirla Sports'];
+      if (act === 'auction_teams') {
+        const count = lg.franchisesSold ? 2 : lg.teamCount;
+        let totalFees = 0;
+        const startIdx = lg.franchisesSold ? lg.table.length : 0;
+        for (let i = 0; i < count; i++) {
+          const bid = Math.round(lg.baseBidCr * (1.15 + Math.random() * 0.35));
+          totalFees += bid;
+          lg.table.push({ name: cities[(startIdx + i) % cities.length], owner: owners[(startIdx + i) % owners.length], w: 0, l: 0, pts: 0, valCr: bid });
+        }
+        lg.franchisesSold = true;
+        lg.franchiseFeesCr += totalFees;
+        const upfrontCr = Math.round(totalFees * 0.15);
+        bk.balance += upfrontCr * CR_UNIT;
+        lg.valuationCr = Math.round(lg.valuationCr + totalFees * 0.55);
+        showToast(`🔨 Auctioned ${count} franchises for ₹${totalFees.toLocaleString('en-IN')} Cr! Upfront ₹${upfrontCr} Cr credited!`, 'success');
+      } else if (act === 'media_rights') {
+        const bidders = ['SimJioCinema Digital', 'SimStar Sports Network', 'SimSony LIV Sports'];
+        const winner = bidders[Math.floor(Math.random() * bidders.length)];
+        const dealCr = Math.round(3200 + lg.table.length * 420 + Math.random() * 1400);
+        lg.mediaPartner = winner; lg.mediaRightsCr = dealCr;
+        const annualCr = Math.round(dealCr / 5);
+        bk.balance += annualCr * CR_UNIT;
+        lg.valuationCr = Math.round(lg.valuationCr + dealCr * 0.6);
+        showToast(`📺 ${winner} won 5-Yr Media Rights for ₹${dealCr.toLocaleString('en-IN')} Cr! Yr-1 ₹${annualCr} Cr credited!`, 'success');
+      } else if (act === 'title_sponsor') {
+        const sponsors = ['SimTata Motors', 'SimDream11', 'SimJio 5G', 'SimCRED Pay'];
+        lg.titleSponsor = sponsors[Math.floor(Math.random() * sponsors.length)];
+        lg.titleSponsorCr = 450 + lg.seasonsPlayed * 50;
+        bk.balance += lg.titleSponsorCr * CR_UNIT;
+        lg.valuationCr = Math.round(lg.valuationCr + 600);
+        showToast(`🤝 ${lg.titleSponsor} signed as Title Sponsor for ₹${lg.titleSponsorCr} Cr/yr!`, 'success');
+      } else if (act === 'run_season') {
+        if (!lg.table.length) return showToast('Auction franchise teams first!', 'error');
+        lg.table.forEach(t => {
+          t.w = Math.floor(4 + Math.random() * 8);
+          t.l = 14 - t.w; t.pts = t.w * 2;
+          t.valCr = Math.round(t.valCr * (1.04 + (t.w / 100)));
+        });
+        lg.table.sort((a, b) => b.pts - a.pts);
+        lg.seasonsPlayed += 1;
+        lg.champion = lg.table[0].name;
+        lg.orangeCap = `R. Verma (${640 + Math.floor(Math.random() * 190)} runs)`;
+        lg.purpleCap = `A. Singh (${22 + Math.floor(Math.random() * 9)} wkts)`;
+        const seasonProfitCr = Math.round(350 + (lg.mediaRightsCr * 0.12) + lg.titleSponsorCr * 0.5);
+        bk.balance += seasonProfitCr * CR_UNIT;
+        lg.valuationCr = Math.round(lg.valuationCr * 1.16);
+        showToast(`🏆 Season ${lg.seasonsPlayed} Winner: ${lg.champion}! Net League Profit ₹${seasonProfitCr} Cr credited!`, 'success');
+      } else if (act === 'league_ipo') {
+        if (lg.isPublic) return showToast(`Already listed on NSE as ${lg.ipoSym}!`, 'info');
+        const sym = (lg.shortCode + 'LGE').toUpperCase();
+        const px = Math.max(450, Math.round(lg.valuationCr * 0.35));
+        if (!stocks.find(s => s.symbol === sym)) {
+          stocks.unshift({ symbol: sym, name: lg.name + ' Holdings Ltd', sector: 'Sports & Media', price: px, prevClose: px, open: px, dayHigh: px, dayLow: px, volume: 950000, pe: 34.0, mcapCr: lg.valuationCr, history: [px, px, px, px, px] });
+        }
+        lg.isPublic = true; lg.ipoSym = sym;
+        const raiseCr = Math.round(lg.valuationCr * 0.20);
+        bk.balance += raiseCr * CR_UNIT;
+        showToast(`🔔 ${lg.name} listed on NSE as ${sym} at ₹${px}! Mega IPO raised ₹${raiseCr} Cr!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // GrowSim 10.0 Realistic Business Finance, VC Rounds, CXOs & M&A
+    document.querySelectorAll('[data-v10-biz]').forEach(btn => btn.addEventListener('click', () => {
+      const v4 = ensureV4();
+      const bz = v4.business;
+      const br = v4.v10.bizRealism;
+      const bk = getPrimaryBank();
+      const act = btn.dataset.v10Biz;
+      if (act === 'vc_round') {
+        if (br.vcRound >= 4) return showToast('All VC/PE rounds raised! Proceed to Mainboard NSE IPO.', 'info');
+        br.vcRound += 1;
+        br.founderEquityPct = Math.max(35, br.founderEquityPct - 12);
+        const raiseAmt = Math.max(25000000, Math.round(bz.valuation * 1.8));
+        bz.valuation = Math.round(Math.max(bz.valuation * 3.2, raiseAmt * 5));
+        bz.revenue = Math.round(bz.revenue * 2.1);
+        bk.balance += raiseAmt;
+        bz.history.unshift({ act: `Series ${['', 'A', 'B', 'C', 'Pre-IPO PE'][br.vcRound]} Round`, outcome: `Raised ${fmtINR(raiseAmt)} at ${fmtINR(bz.valuation)} valuation!` });
+        showToast(`🦄 Series ${['', 'A', 'B', 'C', 'Pre-IPO'][br.vcRound]} closed! +${fmtINR(raiseAmt)} credited & Valuation jumped to ${fmtINR(bz.valuation)}!`, 'success');
+      } else if (act === 'hire_cfo') {
+        br.cxos.cfo = true; br.ebitdaMargin += 6; bz.valuation = Math.round(bz.valuation * 1.25);
+        showToast('👔 CFO hired! EBITDA margin +6% & SEBI IPO governance boosted.', 'success');
+      } else if (act === 'hire_cto') {
+        br.cxos.cto = true; br.evMultiple += 4; bz.valuation = Math.round(bz.valuation * 1.35);
+        showToast('💻 CTO hired! Tech valuation multiple expanded +4x.', 'success');
+      } else if (act === 'hire_cmo') {
+        br.cxos.cmo = true; bz.revenue = Math.round(bz.revenue * 1.45); bz.valuation = Math.round(bz.valuation * 1.25);
+        showToast('📣 CMO hired! Revenue surged +45%.', 'success');
+      } else if (act === 'big4_audit') {
+        br.auditedByBig4 = true; br.gmpPct += 14; bz.valuation = Math.round(bz.valuation * 1.20);
+        showToast('📋 Big-4 Audit complete! Institutional QIB demand & IPO GMP +14%.', 'success');
+      } else if (act === 'acquire_rival') {
+        const cost = Math.max(500000, Math.round(bz.valuation * 0.25));
+        if (bk.balance < cost) return showToast(`Need ${fmtINR(cost)} to acquire a rival company.`, 'error');
+        bk.balance -= cost; br.acquisitions += 1;
+        bz.revenue = Math.round(bz.revenue * 1.65);
+        bz.valuation = Math.round(bz.valuation * 2.1);
+        showToast(`🏢 M&A Acquisition #${br.acquisitions} closed! Company valuation surged to ${fmtINR(bz.valuation)}!`, 'success');
+      }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    // GrowSim 10.0 Realistic SEBI Book-Building, BRLM, OFS & Post-IPO Earnings
+    const brlmSel = document.getElementById('v10-ipo-brlm');
+    if (brlmSel) brlmSel.onchange = () => { ensureV4().v10.bizRealism.brlm = brlmSel.value; saveState(); renderAll(); };
+    const ofsInp = document.getElementById('v10-ipo-ofs');
+    if (ofsInp) ofsInp.onchange = () => { ensureV4().v10.bizRealism.ofsPct = Number(ofsInp.value); saveState(); renderAll(); };
+
+    const runBookBtn = document.getElementById('v10-ipo-runbook');
+    if (runBookBtn) runBookBtn.onclick = () => {
+      const v4 = ensureV4();
+      const br = v4.v10.bizRealism;
+      const mult = (br.auditedByBig4 ? 1.5 : 1.0) * (br.cxos.cfo ? 1.25 : 1.0);
+      br.subQib = +(Math.min(180, (18 + Math.random() * 55) * mult)).toFixed(1);
+      br.subHni = +(Math.min(120, (12 + Math.random() * 35) * mult)).toFixed(1);
+      br.subRetail = +(Math.min(45, (5 + Math.random() * 14) * mult)).toFixed(1);
+      br.gmpPct = Math.round(Math.min(120, (br.subQib * 0.65) + (br.auditedByBig4 ? 12 : 0)));
+      br.fiiHoldingPct = +(14 + Math.random() * 18).toFixed(1);
+      br.bookOpen = true;
+      saveState();
+      showToast(`📊 3-Day Book-Building Oversubscribed! QIB ${br.subQib}x · HNI ${br.subHni}x · Live GMP +${br.gmpPct}%!`, 'success');
+      renderAll();
+    };
+
+    const earnBtn = document.getElementById('v10-ipo-earnings');
+    if (earnBtn) earnBtn.onclick = () => {
+      const v4 = ensureV4();
+      const bz = v4.business;
+      const br = v4.v10.bizRealism;
+      if (!bz.ipoSymbol) return showToast('Complete Listing Bell first to report post-IPO quarterly earnings!', 'error');
+      const st = stocks.find(s => s.symbol === bz.ipoSymbol);
+      if (!st) return showToast('Listed stock not found.', 'error');
+      br.quartersReported += 1;
+      const beat = Math.random() < (br.cxos.cfo ? 0.8 : 0.65);
+      const pctMove = beat ? +(8 + Math.random() * 14).toFixed(1) : -(4 + Math.random() * 6).toFixed(1);
+      st.price = +(st.price * (1 + pctMove / 100)).toFixed(2);
+      st.history.push(st.price);
+      br.lastEarningsNote = `Q${br.quartersReported}: ${beat ? 'BEAT Street Estimates! FII buying drove stock' : 'Soft Guidance; stock moved'} ${pctMove >= 0 ? '+' : ''}${pctMove}% to ₹${st.price}.`;
+      saveState();
+      showToast(`📈 ${br.lastEarningsNote}`, beat ? 'success' : 'info');
+      renderAll();
+    };
+
+    const ofsCashBtn = document.getElementById('v10-ipo-ofs-cashout');
+    if (ofsCashBtn) ofsCashBtn.onclick = () => {
+      const v4 = ensureV4();
+      const bz = v4.business;
+      const br = v4.v10.bizRealism;
+      if (!bz.ipoSymbol) return showToast('List your company on NSE first to execute an institutional Block Deal!', 'error');
+      const bk = getPrimaryBank();
+      const dealCash = Math.max(5000000, Math.round(bz.valuation * (Math.max(5, br.ofsPct) / 100)));
+      bk.balance += dealCash;
+      br.founderEquityPct = Math.max(20, br.founderEquityPct - 5);
+      br.fiiHoldingPct = +(br.fiiHoldingPct + 5).toFixed(1);
+      saveState(); updateClockHeader();
+      showToast(`💸 Institutional Block Deal executed! ${fmtINR(dealCash)} credited to your bank.`, 'success');
+      renderAll();
+    };
+
+    // === GrowSim 9.0 Bindings (100 Ultra Ecosystem Functions) ===
+    const scSym = document.getElementById('v9-sc-sym');
+    if (scSym) scSym.onchange = () => { ensureV4().v9.scalpSym = scSym.value; saveState(); renderAll(); };
+    document.querySelectorAll('[data-v9-sc-qty]').forEach(b => b.addEventListener('click', () => { ensureV4().v9.scalpQty = Number(b.dataset.v9ScQty); renderAll(); }));
+    document.querySelectorAll('[data-v9-sc-act]').forEach(b => b.addEventListener('click', () => {
+      const s9 = ensureV4().v9, pnl = Math.round((Math.random() - 0.38) * s9.scalpQty * 24);
+      getPrimaryBank().balance = Math.max(0, +(getPrimaryBank().balance + pnl).toFixed(2));
+      s9.scalpPnl += pnl; s9.scalpStreak = pnl >= 0 ? s9.scalpStreak + 1 : 0;
+      appendLedger('SCALP_' + b.dataset.v9ScAct, s9.scalpSym, pnl, `Intraday ${b.dataset.v9ScAct} scalp (${s9.scalpQty} qty)`);
+      saveState(); updateClockHeader(); showToast(`Scalp ${s9.scalpSym}: ${pnl >= 0 ? '+' : ''}${fmtINR(pnl)}!`, pnl >= 0 ? 'success' : 'info'); renderAll();
+    }));
+    const scFlat = document.getElementById('v9-sc-flat');
+    if (scFlat) scFlat.onclick = () => showToast('All intraday MIS positions squared off cleanly!', 'success');
+
+    document.querySelectorAll('[data-v9-pb]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.v9Pb, pb = ensureV4().v9.privateBank, bk = getPrimaryBank();
+      if (k === 'sgb') { if (bk.balance < 7800) return showToast('Need ₹7,800 for 1g SGB.', 'error'); bk.balance -= 7800; pb.sgbGrams += 1; }
+      else if (k === 'bond') { if (bk.balance < 2000) return showToast('Need ₹2,000 for AAA Bond.', 'error'); bk.balance -= 2000; pb.aaaBonds += 2000; }
+      else if (k === 'las') { bk.balance += 5000; pb.lasLoan += 5000; }
+      else if (k === 'nre') { if (bk.balance < 4620) return showToast('Need ₹4,620.', 'error'); bk.balance -= 4620; pb.nreUsd += 50; }
+      else if (k === 'coupon') { const intAmt = Math.round(pb.sgbGrams * 195 + pb.aaaBonds * 0.09); if (intAmt <= 0) return showToast('Buy SGB or AAA Bonds first!', 'info'); bk.balance += intAmt; showToast(`Collected +${fmtINR(intAmt)} interest!`, 'success'); }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+
+    document.querySelectorAll('[data-v9-scr]').forEach(b => b.addEventListener('click', () => { ensureV4().v9.screenerFilter = b.dataset.v9Scr; renderAll(); }));
+
+    document.querySelectorAll('[data-v9-reit-buy]').forEach(b => b.addEventListener('click', () => {
+      const [id, costStr] = b.dataset.v9ReitBuy.split('|'), cost = Number(costStr), bk = getPrimaryBank();
+      if (bk.balance < cost) return showToast(`Need ${fmtINR(cost)}.`, 'error');
+      bk.balance -= cost; ensureV4().v9.reits.units[id] = (ensureV4().v9.reits.units[id] || 0) + 1;
+      saveState(); updateClockHeader(); showToast(`Bought 1 unit of ${id} REIT!`, 'success'); renderAll();
+    }));
+    const lBuy = document.getElementById('v9-land-buy');
+    if (lBuy) lBuy.onclick = () => {
+      const bk = getPrimaryBank(); if (bk.balance < 5000) return showToast('Need ₹5,000.', 'error');
+      bk.balance -= 5000; ensureV4().v9.reits.landPlots += 1;
+      saveState(); updateClockHeader(); showToast('Bought Indore Bypass Commercial Land Plot!', 'success'); renderAll();
+    };
+    const rDiv = document.getElementById('v9-reit-div');
+    if (rDiv) rDiv.onclick = () => {
+      const rt = ensureV4().v9.reits, div = (rt.units.EMBASSY * 140) + (rt.units.MINDSPACE * 165) + (rt.landPlots * 450);
+      if (div <= 0) return showToast('Buy REIT units or Land first!', 'info');
+      getPrimaryBank().balance += div; saveState(); updateClockHeader(); showToast(`Collected +${fmtINR(div)} REIT dividend!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v9-cr]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.v9Cr, cr = ensureV4().v9.creator, bk = getPrimaryBank();
+      if (k === 'vid') { cr.videos += 1; cr.subs += Math.round(800 + Math.random() * 4500); showToast('🎥 Video went viral! Subs jumped!', 'success'); }
+      else if (k === 'spon') { cr.sponsorships += 1; bk.balance += 2000; showToast('🤝 Brand Sponsor paid +₹2,000!', 'success'); }
+      else if (k === 'course') { const rev = Math.round(1200 + cr.subs * 0.05); bk.balance += rev; showToast(`📚 Course sales earned +${fmtINR(rev)}!`, 'success'); }
+      else if (k === 'esport') { if (bk.balance < 4000) return showToast('Need ₹4,000.', 'error'); bk.balance -= 4000; cr.esportTeam = true; cr.subs += 15000; showToast('🎮 E-Sports Team acquired!', 'success'); }
+      saveState(); updateClockHeader(); renderAll();
+    }));
+    const adBtn = document.getElementById('v9-cr-adsense');
+    if (adBtn) adBtn.onclick = () => {
+      const amt = Math.max(300, Math.round(ensureV4().v9.creator.subs * 0.12));
+      getPrimaryBank().balance += amt; saveState(); updateClockHeader(); showToast(`AdSense Payout +${fmtINR(amt)} credited!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v9-lg]').forEach(b => b.addEventListener('click', () => {
+      const [tp, cStr, yStr] = b.dataset.v9Lg.split('|'), cost = Number(cStr), yld = Number(yStr), bk = getPrimaryBank(), lg = ensureV4().v9.logistics;
+      if (bk.balance < cost) return showToast(`Need ${fmtINR(cost)}.`, 'error');
+      bk.balance -= cost; lg[tp + 's'] = (lg[tp + 's'] || 0) + 1; lg.dailyYield += yld;
+      saveState(); updateClockHeader(); showToast(`Added ${tp} (+${fmtINR(yld)}/d charter)!`, 'success'); renderAll();
+    }));
+    const lgCol = document.getElementById('v9-lg-collect');
+    if (lgCol) lgCol.onclick = () => {
+      const y = ensureV4().v9.logistics.dailyYield;
+      if (y <= 0) return showToast('Buy a fleet vehicle first!', 'info');
+      getPrimaryBank().balance += y; saveState(); updateClockHeader(); showToast(`Collected +${fmtINR(y)} logistics charter revenue!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v9-gt]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.v9Gt, gt = ensureV4().v9.greentech, bk = getPrimaryBank();
+      if (k === 'solar') { if (bk.balance < 4000) return showToast('Need ₹4,000.', 'error'); bk.balance -= 4000; gt.solarMw += 1; gt.carbonCredits += 15; gt.esgScore = Math.min(100, gt.esgScore + 5); }
+      else if (k === 'ev') { if (bk.balance < 3000) return showToast('Need ₹3,000.', 'error'); bk.balance -= 3000; gt.evStations += 1; gt.carbonCredits += 10; }
+      else if (k === 'sub') { bk.balance += 1500; }
+      saveState(); updateClockHeader(); showToast('Green Energy action completed!', 'success'); renderAll();
+    }));
+    const ccSell = document.getElementById('v9-gt-sellcc');
+    if (ccSell) ccSell.onclick = () => {
+      const gt = ensureV4().v9.greentech, val = gt.carbonCredits * 180;
+      if (val <= 0) return showToast('No carbon credits to sell.', 'info');
+      gt.carbonCredits = 0; getPrimaryBank().balance += val;
+      saveState(); updateClockHeader(); showToast(`🌿 Sold carbon credits for +${fmtINR(val)}!`, 'success'); renderAll();
+    };
+
+    const aiSc = document.getElementById('v9-ai-scan');
+    if (aiSc) aiSc.onclick = async () => {
+      const sn = ensureV4().v9.sentiment;
+      sn.fearGreed = Math.round(35 + Math.random() * 55);
+      sn.pcr = +(0.85 + Math.random() * 0.65).toFixed(2);
+      const aiTxt = await runGeminiBusinessPrompt('Give a 1-sentence realistic Indian stock market sentiment brief covering NIFTY 50, FII flows, and top sector.');
+      sn.aiBrief = aiTxt || `Fear & Greed at ${sn.fearGreed}/100 (PCR ${sn.pcr}). Institutional buying spotted in Largecap Banks & Defence.`;
+      saveState(); showToast('AI Sentiment Scan updated!', 'success'); renderAll();
+    };
+
+    const rbiCut = document.getElementById('v9-rbi-cut');
+    if (rbiCut) rbiCut.onclick = () => {
+      const mc = ensureV4().v9.macro;
+      mc.repo = Math.max(4.0, +(mc.repo - 0.25).toFixed(2)); mc.gdp = +(mc.gdp + 0.1).toFixed(1);
+      stocks.forEach(s => { if (s.sector === 'Banking') { s.price = +(s.price * 1.018).toFixed(2); s.changePct = +(s.changePct + 1.8).toFixed(2); } });
+      saveState(); showToast(`RBI cut Repo Rate to ${mc.repo}% — Bank stocks rallied!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v9-dy]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.v9Dy, dy = ensureV4().v9.dynasty, bk = getPrimaryBank();
+      if (k === 'cfa') { if (bk.balance < 2000) return showToast('Need ₹2,000.', 'error'); bk.balance -= 2000; dy.certs.push('CFA'); dy.legacyPts += 80; }
+      else if (k === 'art') { if (bk.balance < 5000) return showToast('Need ₹5,000.', 'error'); bk.balance -= 5000; dy.collectibles.push('Rare Art'); dy.legacyPts += 150; dy.forbesRank = Math.max(1, dy.forbesRank - 35); }
+      else if (k === 'charity') { if (bk.balance < 1000) return showToast('Need ₹1,000.', 'error'); bk.balance -= 1000; dy.charityTotal += 1000; dy.legacyPts += 120; if (state.fundDesk) state.fundDesk.reputation = Math.min(5.0, +(state.fundDesk.reputation + 0.1).toFixed(1)); }
+      else if (k === 'trust') { dy.legacyPts += 100; dy.forbesRank = Math.max(1, dy.forbesRank - 20); }
+      saveState(); updateClockHeader(); showToast('👑 Dynasty Legacy & Forbes Rank upgraded!', 'success'); renderAll();
+    }));
+
+    // === GrowSim 8.0 Bindings (AI Growth Coach, Products/R&D/B2B, Proper Founder IPO & Promoter Actions) ===
+    const bzNewProd = document.getElementById('v8-biz-newprod');
+    if (bzNewProd) bzNewProd.onclick = () => {
+      const bk = getPrimaryBank(), bz = ensureV4().business;
+      if (bk.balance < 3000) return showToast('Need ₹3,000 to launch a new product line.', 'error');
+      bk.balance = +(bk.balance - 3000).toFixed(2);
+      const pName = `Product Line #${bz.products.length + 1} Pro`;
+      bz.products.push(pName); bz.dailyRev += 1350; bz.customers += 85; bz.valuation += 18000;
+      appendLedger('BIZ_PRODUCT', bz.name, -3000, `Launched ${pName}`);
+      saveState(); updateClockHeader(); showToast(`📦 Launched ${pName}! Daily Rev +₹1,350/d!`, 'success'); renderAll();
+    };
+    const bzRd = document.getElementById('v8-biz-rd');
+    if (bzRd) bzRd.onclick = () => {
+      const bk = getPrimaryBank(), bz = ensureV4().business;
+      if (bk.balance < 2000) return showToast('Need ₹2,000 for R&D upgrade.', 'error');
+      bk.balance = +(bk.balance - 2000).toFixed(2);
+      bz.rdLevel += 1; bz.dailyCost = Math.max(200, Math.round(bz.dailyCost * 0.88)); bz.dailyRev += 500; bz.valuation += 12000;
+      appendLedger('BIZ_RD', bz.name, -2000, `Upgraded R&D to Level ${bz.rdLevel}`);
+      saveState(); updateClockHeader(); showToast(`🔬 R&D Lv.${bz.rdLevel}! Margins boosted & costs cut!`, 'success'); renderAll();
+    };
+    const bzB2b = document.getElementById('v8-biz-b2b');
+    if (bzB2b) bzB2b.onclick = () => {
+      const bz = ensureV4().business;
+      const clients = ['SimTata Enterprise', 'SimReliance Retail', 'SimInfosys Cloud', 'Indore Smart City', 'SimBajaj Finance'];
+      const pick = clients[Math.floor(Math.random() * clients.length)];
+      const bonus = Math.round(2500 + Math.random() * 4500);
+      bz.b2bContracts.unshift(pick); bz.dailyRev += 900; bz.valuation += 16000;
+      getPrimaryBank().balance = +(getPrimaryBank().balance + bonus).toFixed(2);
+      appendLedger('BIZ_B2B', pick, bonus, `Signed B2B contract with ${pick}`);
+      saveState(); updateClockHeader(); showToast(`🤝 Signed ${pick} (+${fmtINR(bonus)} advance & +₹900/d rev)!`, 'success'); renderAll();
+    };
+
+    document.querySelectorAll('[data-v8-exec-growth]').forEach(b => b.addEventListener('click', () => {
+      const bz = ensureV4().business, idx = Number(b.dataset.v8ExecGrowth), opt = (bz.aiGrowthOptions || [])[idx];
+      const bk = getPrimaryBank();
+      if (!opt) return;
+      if (bk.balance < opt.cost) return showToast(`Need ${fmtINR(opt.cost)} in ${bk.name} to execute "${opt.title}".`, 'error');
+      bk.balance = +(bk.balance - opt.cost).toFixed(2);
+      bz.dailyRev += opt.revAdd; bz.valuation += opt.valAdd; bz.customers += (opt.custAdd || 50); bz.hype = Math.min(100, bz.hype + 6);
+      bz.history.unshift({ act: opt.title, outcome: `Executed! Rev +${fmtINR(opt.revAdd)}/d, Val +${fmtINR(opt.valAdd)}, Users +${opt.custAdd || 50}` });
+      bz.aiGrowthOptions.splice(idx, 1);
+      appendLedger('BIZ_GROWTH', bz.name, -opt.cost, `AI Growth Move: ${opt.title}`);
+      awardXp(35, 'Strategic Founder'); saveState(); updateClockHeader(); showToast(`🚀 Executed "${opt.title}"! Valuation jumped +${fmtINR(opt.valAdd)}!`, 'success'); renderAll();
+    }));
+
+    const aiGrRef = document.getElementById('v8-ai-growth-refresh');
+    if (aiGrRef) aiGrRef.onclick = async () => {
+      const bz = ensureV4().business;
+      bizAiLoading = true; renderAll();
+      const raw = await runGeminiBusinessPrompt(`You are a top Indian startup advisor. Company: "${bz.name}" (${bz.type}, Valuation ₹${bz.valuation}, Daily Rev ₹${bz.dailyRev}, Customers ${bz.customers}). Give 4 concrete growth options to make this business HUGE. Format STRICTLY as 4 lines, each line: TITLE|DESC|COST|REVADD|VALADD (numbers only for COST 1500-9000, REVADD 600-3500, VALADD 12000-60000).`);
+      let parsed = [];
+      if (raw) {
+        raw.split('\n').forEach(line => {
+          const parts = line.replace(/^[\d.\-\*\s]+/, '').split('|').map(x => x.trim());
+          if (parts.length >= 5) {
+            parsed.push({
+              title: parts[0].slice(0, 42),
+              desc: parts[1].slice(0, 85),
+              cost: Math.max(1000, Math.min(12000, parseInt(parts[2].replace(/\D/g, ''), 10) || 2500)),
+              revAdd: Math.max(400, Math.min(5000, parseInt(parts[3].replace(/\D/g, ''), 10) || 1200)),
+              valAdd: Math.max(8000, Math.min(80000, parseInt(parts[4].replace(/\D/g, ''), 10) || 20000)),
+              custAdd: Math.round(50 + Math.random() * 150)
+            });
+          }
+        });
+      }
+      if (parsed.length < 2) {
+        parsed = [
+          { title: 'Pan-India Franchise Model', desc: 'License your brand across 10 Tier-2 cities (+₹2,800/d)', cost: 5000, revAdd: 2800, valAdd: 48000, custAdd: 180 },
+          { title: 'Celebrity Cricket Brand Deal', desc: 'Explode brand recall & customer trust (+₹1,900/d)', cost: 3500, revAdd: 1900, valAdd: 35000, custAdd: 220 },
+          { title: 'Enterprise API & B2B Portal', desc: 'Sell high-margin corporate plans (+₹2,400/d)', cost: 4000, revAdd: 2400, valAdd: 42000, custAdd: 90 },
+          { title: 'Export to Dubai & Singapore', desc: 'Unlock global USD revenue stream (+₹3,500/d)', cost: 7500, revAdd: 3500, valAdd: 70000, custAdd: 250 }
+        ];
+      }
+      bz.aiGrowthOptions = parsed.slice(0, 4);
+      bizAiLoading = false; saveState(); showToast('✨ AI Growth Coach generated 4 fresh expansion moves!', 'success'); renderAll();
+    };
+
+    // Proper Founder IPO Launchpad Steps (1. DRHP -> 2. Roadshow & Public IPO -> 3. Ring Listing Bell)
+    const ipoDrhp = document.getElementById('v8-ipo-drhp');
+    if (ipoDrhp) ipoDrhp.onclick = () => {
+      const bz = ensureV4().business;
+      bz.ipoDraft.sym = (document.getElementById('v8-ipo-sym').value || 'MYBIZ').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'MYBIZ';
+      bz.ipoDraft.bandHigh = Math.max(20, Number(document.getElementById('v8-ipo-px').value || 200));
+      bz.ipoDraft.bandLow = Math.max(15, Math.round(bz.ipoDraft.bandHigh * 0.92));
+      bz.ipoDraft.lotSize = Math.max(5, Number(document.getElementById('v8-ipo-lot').value || 25));
+      bz.ipoDraft.promoterShares = Math.max(50, Number(document.getElementById('v8-ipo-prom').value || 200));
+      bz.ipoStage = 'DRHP_FILED';
+      saveState(); showToast(`📄 DRHP approved by Virtual SEBI for ${bz.name} (${bz.ipoDraft.sym})!`, 'success'); renderAll();
+    };
+
+    const ipoRoad = document.getElementById('v8-ipo-roadshow');
+    if (ipoRoad) ipoRoad.onclick = () => {
+      const bz = ensureV4().business, d = bz.ipoDraft;
+      if (bz.ipoStage === 'PRIVATE') return showToast('Complete Step 1 (File DRHP) first!', 'info');
+      d.subMult = +(8 + (bz.hype / 3) + Math.random() * 25).toFixed(1);
+      d.gmpPct = Math.round(12 + (bz.hype / 4) + Math.random() * 22);
+      bz.ipoStage = 'ROADSHOW';
+      // Push live into IPOS_SEED so it appears in the main IPO tab too!
+      if (!IPOS_SEED.find(i => i.id === d.sym)) {
+        IPOS_SEED.unshift({
+          id: d.sym, symbol: d.sym, name: bz.name + ' (Your IPO)', sector: 'Consumer Tech', type: 'Mainboard', era: 'New 2026',
+          openDay: state.marketDay, closeDay: state.marketDay + 2, allotDay: state.marketDay + 3,
+          dates: 'Live Now', listing: 'Listing Soon', bandLow: d.bandLow, bandHigh: d.bandHigh, lotSize: d.lotSize,
+          sizeCr: Math.round(bz.valuation / 1000), freshCr: Math.round(bz.valuation / 1200), ofsCr: 0, risk: 'Founder-led high-growth virtual IPO.'
+        });
+      }
+      saveState(); showToast(`🏦 Anchor Roadshow hit ${d.subMult}x subscription (GMP +${d.gmpPct}%)! Added to IPO Tab!`, 'success'); renderAll();
+    };
+
+    const ipoBell = document.getElementById('v8-ipo-bell');
+    if (ipoBell) ipoBell.onclick = () => {
+      const bz = ensureV4().business, d = bz.ipoDraft;
+      if (bz.ipoStage !== 'ROADSHOW') return showToast('Complete Step 1 (DRHP) & Step 2 (Roadshow) first!', 'info');
+      const listPx = +(d.bandHigh * (1 + d.gmpPct / 100)).toFixed(2);
+      const newSt = {
+        symbol: d.sym, name: bz.name, sector: 'Consumer Tech', cap: 'Midcap', bse: '599888',
+        price: listPx, openPrice: d.bandHigh, basePrice: d.bandHigh, changePct: d.gmpPct,
+        high52: +(listPx * 1.25).toFixed(2), low52: +(d.bandLow * 0.9).toFixed(2),
+        pe: 26.4, roce: 22.8, divYield: 1.1, mcapCr: Math.round(bz.valuation / 100), history: [d.bandHigh, listPx, listPx]
+      };
+      if (!stocks.find(s => s.symbol === d.sym)) stocks.unshift(newSt);
+      if (!state.listedIpoStocks) state.listedIpoStocks = [];
+      if (!state.listedIpoStocks.find(s => s.symbol === d.sym)) state.listedIpoStocks.unshift(newSt);
+      // Credit Promoter Shares into Demat Holdings + Fresh IPO Proceeds into Bank!
+      state.holdings[d.sym] = { qty: d.promoterShares, avgPrice: d.bandLow, product: 'CNC', buyDay: state.marketDay };
+      const proceeds = Math.round(d.bandHigh * d.lotSize * 6);
+      getPrimaryBank().balance = +(getPrimaryBank().balance + proceeds).toFixed(2);
+      bz.isPublic = true; bz.ipoSymbol = d.sym; bz.ipoStage = 'LISTED'; bz.valuation = Math.round(bz.valuation * 2.5);
+      appendLedger('FOUNDER_IPO_LIST', d.sym, proceeds, `🔔 Listed ${bz.name} (${d.sym}) @ ${fmtINR(listPx)} (+${d.gmpPct}%) + ${d.promoterShares} Promoter Shares`);
+      fireConfetti(); awardXp(200, 'NSE Listed Founder');
+      saveState(); updateClockHeader(); showToast(`🔔 ${d.sym} LISTED LIVE at ${fmtINR(listPx)} (+${d.gmpPct}%)! +${fmtINR(proceeds)} & ${d.promoterShares} shares credited!`, 'success'); renderAll();
+    };
+
+    // Promoter Corporate Actions
+    const prBuyback = document.getElementById('v8-prom-buyback');
+    if (prBuyback) prBuyback.onclick = () => {
+      const bz = ensureV4().business, bk = getPrimaryBank();
+      if (!bz.isPublic) return showToast('List your company IPO first!', 'info');
+      if (bk.balance < 5000) return showToast('Need ₹5,000 for share buyback.', 'error');
+      bk.balance = +(bk.balance - 5000).toFixed(2);
+      const st = stocks.find(s => s.symbol === bz.ipoSymbol);
+      if (st) { st.price = +(st.price * 1.08).toFixed(2); st.changePct = +(st.changePct + 8).toFixed(2); }
+      bz.valuation = Math.round(bz.valuation * 1.08);
+      saveState(); updateClockHeader(); showToast(`📈 Buyback boosted ${bz.ipoSymbol} share price +8%!`, 'success'); renderAll();
+    };
+    const prDiv = document.getElementById('v8-prom-div');
+    if (prDiv) prDiv.onclick = () => {
+      const bz = ensureV4().business;
+      if (!bz.isPublic) return showToast('List your company IPO first!', 'info');
+      const h = state.holdings[bz.ipoSymbol], payout = Math.max(1000, (h ? h.qty : 100) * 12);
+      getPrimaryBank().balance = +(getPrimaryBank().balance + payout).toFixed(2);
+      appendLedger('PROMOTER_DIV', bz.ipoSymbol, payout, `Promoter dividend from ${bz.ipoSymbol}`);
+      saveState(); updateClockHeader(); showToast(`💵 Promoter Dividend +${fmtINR(payout)} credited!`, 'success'); renderAll();
+    };
+    const prQip = document.getElementById('v8-prom-qip');
+    if (prQip) prQip.onclick = () => {
+      const bz = ensureV4().business;
+      if (!bz.isPublic) return showToast('List your company IPO first!', 'info');
+      getPrimaryBank().balance = +(getPrimaryBank().balance + 20000).toFixed(2);
+      bz.valuation += 35000;
+      appendLedger('QIP_RAISE', bz.ipoSymbol, 20000, `Institutional QIP raise for ${bz.ipoSymbol}`);
+      saveState(); updateClockHeader(); showToast('🏦 Raised +₹20,000 Institutional QIP Capital!', 'success'); renderAll();
+    };
+    const prSplit = document.getElementById('v8-prom-split');
+    if (prSplit) prSplit.onclick = () => {
+      const bz = ensureV4().business;
+      if (!bz.isPublic) return showToast('List your company IPO first!', 'info');
+      const st = stocks.find(s => s.symbol === bz.ipoSymbol), h = state.holdings[bz.ipoSymbol];
+      if (st) st.price = Math.max(5, +(st.price / 2).toFixed(2));
+      if (h) { h.qty = h.qty * 2; h.avgPrice = +(h.avgPrice / 2).toFixed(2); }
+      saveState(); showToast(`✂️ 2:1 Stock Split executed on ${bz.ipoSymbol}!`, 'success'); renderAll();
+    };
+
     // === GrowSim 7.0 Bindings (Global/Forex, Prop Desk, Shark Tank, Banking 2.0, Clans) ===
     const usTick = document.getElementById('v7-us-tick');
     if (usTick) usTick.onclick = () => {
