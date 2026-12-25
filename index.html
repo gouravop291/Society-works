@@ -48,6 +48,8 @@
   <meta name="apple-mobile-web-app-title" content="GrowSim 5.0" />
   <link rel="manifest" href="manifest.json" />
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script>
@@ -62,41 +64,67 @@
       measurementId: "G-6G0C48HLQ0"
     };
     window.GrowSimFirebase = (function () {
-      let db = null;
+      let app = null;
+      let analytics = null;
+      let fsDb = null;
+      let rtdb = null;
       let ready = false;
+      let activeOrderHandle = null;
+      let rtdbOrderRef = null;
+      let fsOrderUnsub = null;
+      const seenOrders = new Set();
+
       try {
         if (typeof firebase !== 'undefined') {
-          if (!firebase.apps.length) firebase.initializeApp(window.GROWSIM_FIREBASE_CONFIG);
-          db = firebase.database();
-          ready = true;
-          try { firebase.auth().signInAnonymously().catch(() => {}); } catch (e) {}
+          app = firebase.apps.length ? firebase.apps[0] : firebase.initializeApp(window.GROWSIM_FIREBASE_CONFIG);
+          try { if (firebase.analytics) analytics = firebase.analytics(app); } catch (e) {}
+          try { if (firebase.firestore) fsDb = firebase.firestore(app); } catch (e) {}
+          try { if (firebase.database) rtdb = firebase.database(app); } catch (e) {}
+          try { if (firebase.auth) firebase.auth(app).signInAnonymously().catch(() => {}); } catch (e) {}
+          ready = !!(fsDb || rtdb);
         }
       } catch (e) { ready = false; }
 
-      const safeKey = (str) => String(str || 'player').toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'player';
+      const safeKey = (str) => String(str || 'gaurav_pro').toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 40) || 'gaurav_pro';
 
       return {
-        isReady: () => ready && !!db,
+        app, analytics, db: fsDb, rtdb,
+        isReady: () => ready && !!(rtdb || fsDb),
         dbUrl: window.GROWSIM_FIREBASE_CONFIG.databaseURL,
         projectId: window.GROWSIM_FIREBASE_CONFIG.projectId,
-        async saveCloudState(handle, stateObj) {
+        safeKey,
+        async saveCloudState(handle, stateObj, summary = {}) {
           const key = safeKey(handle);
-          const payload = { handle: String(handle || 'Gaurav_Pro'), updatedAt: Date.now(), stateJson: JSON.stringify(stateObj) };
-          if (ready && db) {
-            await db.ref('growsim_saves/' + key).set(payload);
-            return true;
-          }
-          const res = await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_saves/${encodeURIComponent(key)}.json`, {
+          const payload = {
+            handle: String(handle || 'Gaurav_Pro'),
+            updatedAt: Date.now(),
+            cash: Number(summary.cash || 0),
+            netWorth: Number(summary.netWorth || 0),
+            holdings: summary.holdings || {},
+            stateJson: JSON.stringify(stateObj)
+          };
+          const tasks = [];
+          if (rtdb) tasks.push(rtdb.ref('growsim_saves/' + key).set(payload));
+          else tasks.push(fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_saves/${encodeURIComponent(key)}.json`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
+          }));
+          if (fsDb) tasks.push(fsDb.collection('growsim_saves').doc(key).set(payload, { merge: true }).catch(() => {}));
+          await Promise.allSettled(tasks);
           return true;
         },
         async loadCloudState(handle) {
           const key = safeKey(handle);
-          if (ready && db) {
-            const snap = await db.ref('growsim_saves/' + key).once('value');
-            return snap.val();
+          if (rtdb) {
+            try {
+              const snap = await rtdb.ref('growsim_saves/' + key).once('value');
+              if (snap.val() && snap.val().stateJson) return snap.val();
+            } catch (e) {}
+          }
+          if (fsDb) {
+            try {
+              const doc = await fsDb.collection('growsim_saves').doc(key).get();
+              if (doc.exists && doc.data() && doc.data().stateJson) return doc.data();
+            } catch (e) {}
           }
           const res = await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_saves/${encodeURIComponent(key)}.json`);
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -106,11 +134,11 @@
           const rKey = safeKey(roomCode || 'DALAL-2026');
           const pKey = safeKey(playerObj.name);
           const rec = { ...playerObj, updatedAt: Date.now() };
-          if (ready && db) {
-            await db.ref(`growsim_mp/${rKey}/players/${pKey}`).set(rec);
+          if (rtdb) {
+            await rtdb.ref(`growsim_mp/${rKey}/players/${pKey}`).set(rec);
             const [pSnap, cSnap] = await Promise.all([
-              db.ref(`growsim_mp/${rKey}/players`).once('value'),
-              db.ref(`growsim_mp/${rKey}/chat`).limitToLast(15).once('value')
+              rtdb.ref(`growsim_mp/${rKey}/players`).once('value'),
+              rtdb.ref(`growsim_mp/${rKey}/chat`).limitToLast(15).once('value')
             ]);
             return { players: pSnap.val() || {}, chat: cSnap.val() || {} };
           }
@@ -124,14 +152,55 @@
         async pushMpChat(roomCode, who, msg) {
           const rKey = safeKey(roomCode || 'DALAL-2026');
           const item = { who: String(who || 'Player'), msg: String(msg || ''), ts: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }), createdAt: Date.now() };
-          if (ready && db) {
-            await db.ref(`growsim_mp/${rKey}/chat`).push(item);
-            return true;
-          }
+          if (rtdb) { await rtdb.ref(`growsim_mp/${rKey}/chat`).push(item); return true; }
           await fetch(`${window.GROWSIM_FIREBASE_CONFIG.databaseURL}/growsim_mp/${encodeURIComponent(rKey)}/chat.json`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item)
           });
           return true;
+        },
+        async enqueueTestApiOrder(handle, action, symbol, qty) {
+          const key = safeKey(handle);
+          const order = { action: String(action || 'BUY').toUpperCase(), symbol: String(symbol || 'RELIANCE').toUpperCase(), qty: Math.max(1, Number(qty || 1)), status: 'PENDING', createdAt: Date.now(), source: 'GrowSim-API-Test' };
+          if (rtdb) { await rtdb.ref(`growsim_api_orders/${key}`).push(order); return true; }
+          if (fsDb) { await fsDb.collection('growsim_api_orders').add({ ...order, handle: key }); return true; }
+          return false;
+        },
+        startApiOrderBridge(handle, onOrder) {
+          const key = safeKey(handle);
+          if (activeOrderHandle === key) return;
+          activeOrderHandle = key;
+          if (rtdbOrderRef) { try { rtdbOrderRef.off(); } catch (e) {} }
+          if (fsOrderUnsub) { try { fsOrderUnsub(); } catch (e) {} }
+
+          if (rtdb) {
+            rtdbOrderRef = rtdb.ref(`growsim_api_orders/${key}`);
+            rtdbOrderRef.on('child_added', (snap) => {
+              const id = 'rtdb_' + snap.key;
+              const ord = snap.val();
+              if (!ord || ord.status !== 'PENDING' || seenOrders.has(id)) return;
+              seenOrders.add(id);
+              const result = onOrder(ord);
+              snap.ref.update({ status: result.ok ? 'EXECUTED' : 'REJECTED', ...result, executedAt: Date.now() }).catch(() => {});
+            });
+          }
+          if (fsDb) {
+            try {
+              fsOrderUnsub = fsDb.collection('growsim_api_orders')
+                .where('handle', '==', key)
+                .where('status', '==', 'PENDING')
+                .onSnapshot((qs) => {
+                  qs.docChanges().forEach((chg) => {
+                    if (chg.type !== 'added') return;
+                    const id = 'fs_' + chg.doc.id;
+                    const ord = chg.doc.data();
+                    if (!ord || seenOrders.has(id)) return;
+                    seenOrders.add(id);
+                    const result = onOrder(ord);
+                    chg.doc.ref.update({ status: result.ok ? 'EXECUTED' : 'REJECTED', ...result, executedAt: Date.now() }).catch(() => {});
+                  });
+                }, () => {});
+            } catch (e) {}
+          }
         }
       };
     })();
@@ -4008,7 +4077,7 @@ BEHAVIOR RULES:
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[10px] uppercase tracking-wider text-violet-300 font-bold">Live Multiplayer Room: ${mp.roomCode} · Guild: ${mp.syndicate} · ELO ${mp.elo}</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">🔥 Firebase Live: d-food-ecdbc</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">🔥 Firebase Firestore + RTDB + Game API Live</span>
               </div>
               <h2 class="text-lg font-extrabold mt-0.5">⚔️ Multiplayer PvP Trading Arena, Co-Op Syndicates &amp; P2P Floor</h2>
               <p class="text-[11px] text-slate-300 mt-0.5">Compete on Live Leaderboards, challenge rivals to 1v1 Stock Duels, co-invest in Joint Ventures, send P2P UPI &amp; broadcast live trades in your room!</p>
@@ -4018,6 +4087,7 @@ BEHAVIOR RULES:
               <div class="px-3 py-1.5 rounded-xl bg-white/10 text-center"><div class="text-[9px] text-emerald-200">JV Syndicate Pool</div><div class="font-extrabold text-emerald-300">${fmtINR(mp.jvPool)}</div></div>
               <button id="v11-fb-cloud-save" class="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-[11px] shadow-sm">☁️ Save to Firebase</button>
               <button id="v11-fb-cloud-load" class="px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-[11px] shadow-sm">📥 Load from Cloud</button>
+              <button id="v11-fb-api-test" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-[11px] shadow-sm">⚡ Test API Order</button>
             </div>
           </div>
 
@@ -7001,16 +7071,73 @@ function viewTools() {
       saveState(); renderAll();
     };
 
+    // Start Live Virtual Stock Game API Listener (Firestore + RTDB: growsim_api_orders/<handle>)
+    if (window.GrowSimFirebase && typeof window.GrowSimFirebase.startApiOrderBridge === 'function') {
+      const mpHandle = (ensureV4().v11 && ensureV4().v11.mp && ensureV4().v11.mp.handle) || 'Gaurav_Pro';
+      window.GrowSimFirebase.startApiOrderBridge(mpHandle, (ord) => {
+        const bk = getPrimaryBank();
+        const sym = String(ord.symbol || '').toUpperCase().trim();
+        const act = String(ord.action || '').toUpperCase().trim();
+        const qty = Math.max(1, Math.floor(Number(ord.qty || 1)));
+        const st = stocks.find(s => s.symbol === sym);
+        if (!st) return { ok: false, reason: 'Unknown symbol: ' + sym };
+        if (act === 'BUY') {
+          const cost = +(st.price * qty).toFixed(2);
+          if (bk.balance < cost) return { ok: false, reason: 'Insufficient virtual cash' };
+          bk.balance = +(bk.balance - cost).toFixed(2);
+          const cur = state.holdings[sym] || { qty: 0, avgPrice: st.price, buyDay: state.marketDay || 1 };
+          const newQty = cur.qty + qty;
+          cur.avgPrice = +(((cur.qty * cur.avgPrice) + cost) / newQty).toFixed(2);
+          cur.qty = newQty;
+          state.holdings[sym] = cur;
+          saveState(); updateClockHeader(); renderAll();
+          showToast(`⚡ Virtual Game API: BOUGHT ${qty} ${sym} @ ₹${st.price}`, 'success');
+          return { ok: true, execPrice: st.price, newCash: bk.balance };
+        } else if (act === 'SELL') {
+          const cur = state.holdings[sym];
+          if (!cur || cur.qty < qty) return { ok: false, reason: 'Insufficient shares held' };
+          const gross = +(st.price * qty).toFixed(2);
+          const profit = (st.price - cur.avgPrice) * qty;
+          const tax = profit > 0 ? +(profit * 0.20).toFixed(2) : 0;
+          bk.balance = +(bk.balance + gross - tax).toFixed(2);
+          cur.qty -= qty;
+          if (cur.qty <= 0) delete state.holdings[sym];
+          saveState(); updateClockHeader(); renderAll();
+          showToast(`⚡ Virtual Game API: SOLD ${qty} ${sym} @ ₹${st.price}${tax > 0 ? ` (STCG ₹${tax})` : ''}`, 'success');
+          return { ok: true, execPrice: st.price, tax, newCash: bk.balance };
+        }
+        return { ok: false, reason: 'Action must be BUY or SELL' };
+      });
+    }
+
     const fbSaveBtn = document.getElementById('v11-fb-cloud-save');
     if (fbSaveBtn) fbSaveBtn.onclick = async () => {
-      const mp = ensureV4().v11.mp;
+      const v4 = ensureV4();
+      const mp = v4.v11.mp;
+      const bk = getPrimaryBank();
       const handle = (document.getElementById('v11-mp-handle')?.value || mp.handle || 'Gaurav_Pro').trim();
       mp.handle = handle;
+      const netW = Math.round(bk.balance + Object.entries(state.holdings || {}).reduce((s, [sym, h]) => {
+        const st = stocks.find(x => x.symbol === sym);
+        return s + (st ? st.price * h.qty : 0);
+      }, 0) + (v4.business ? v4.business.valuation : 0));
       try {
-        await window.GrowSimFirebase.saveCloudState(handle, state);
-        showToast(`☁️ Full GrowSim progress saved to Firebase Cloud for "${handle}"!`, 'success');
+        await window.GrowSimFirebase.saveCloudState(handle, state, { cash: bk.balance, netWorth: netW, holdings: state.holdings });
+        showToast(`☁️ Saved to Firebase Firestore + RTDB for "${handle}"!`, 'success');
       } catch (e) {
-        showToast(`Firebase Cloud Save failed (${e.message}). Check RTDB Rules in Firebase Console.`, 'error');
+        showToast(`Firebase Cloud Save failed (${e.message}). Check Firestore/RTDB Rules.`, 'error');
+      }
+    };
+
+    const fbApiTestBtn = document.getElementById('v11-fb-api-test');
+    if (fbApiTestBtn) fbApiTestBtn.onclick = async () => {
+      const mp = ensureV4().v11.mp;
+      const handle = (document.getElementById('v11-mp-handle')?.value || mp.handle || 'Gaurav_Pro').trim();
+      try {
+        await window.GrowSimFirebase.enqueueTestApiOrder(handle, 'BUY', 'RELIANCE', 1);
+        showToast(`⚡ Sent live Firebase API order: BUY 1 RELIANCE for "${handle}"!`, 'info');
+      } catch (e) {
+        showToast(`API Order Test failed (${e.message}).`, 'error');
       }
     };
 
